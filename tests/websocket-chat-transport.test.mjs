@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { Chat } from "@ai-sdk/react";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { getAcknowledgedInputClientId } from "../components/darox-ui/chat-input-ack.ts";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -503,6 +504,48 @@ test("an active reader flushes before a later input and buffered reply are repla
     ["first input", "first answer", "second input", "second answer"],
   );
   assert.equal(transport.hasTimelineEntries, false);
+});
+
+test("a started acknowledgment clears only its pending input before snapshot recovery", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t);
+  const message = {
+    id: "server-input",
+    role: "user",
+    parts: [{ type: "text", text: "question" }],
+  };
+  let pendingIds = ["local-input", "another-input"];
+  t.after(
+    transport.onCommand((cmd) => {
+      const acknowledgedId = getAcknowledgedInputClientId(cmd);
+      pendingIds = pendingIds.filter((id) => id !== acknowledgedId);
+    }),
+  );
+
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  const reading = chat.resumeStream();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(chat.status, "submitted");
+  const started = {
+    type: "cmd-client-input",
+    input_id: "server-input",
+    payload: { type: "message", status: "started", message },
+  };
+  socket.emit(started); // A replay has no local client id.
+  assert.deepEqual(pendingIds, ["local-input", "another-input"]);
+  socket.emit({ ...started, client_message_id: "local-input" });
+  assert.deepEqual(pendingIds, ["another-input"]);
+  assert.deepEqual(chat.messages, []);
+
+  // The new snapshot supersedes the queued echo before the old reader settles.
+  socket.emit({
+    type: "state",
+    history: [{ type: "message", message }],
+    busy: false,
+  });
+  await reading;
+  assert.equal(transport.takeUserBoundary(), undefined);
+  assert.deepEqual((await transport.waitForState()).history, [message]);
+  assert.deepEqual(pendingIds, ["another-input"]);
 });
 
 test("an SDK edit or reload keeps reading after its own user echo", async (t) => {

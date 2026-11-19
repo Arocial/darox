@@ -66,30 +66,31 @@ export function createChatSnapshotTracker(initialState: SessionState | null) {
 
 export function startChatConnection(
   transport: {
-    waitForState: () => Promise<SessionState>;
+    waitForState: (signal: AbortSignal) => Promise<SessionState>;
     close: () => void;
   },
   onReady: (state: SessionState) => void,
   onError: (error: unknown) => void,
 ): () => void {
   let started = false;
-  let cancelled = false;
+  const controller = new AbortController();
+  const { signal } = controller;
   // StrictMode probes the effect before yielding to this microtask. Do not
   // start a socket or add a state waiter from the discarded setup.
   queueMicrotask(() => {
-    if (cancelled) return;
+    if (signal.aborted) return;
     started = true;
-    void transport.waitForState().then(
+    void transport.waitForState(signal).then(
       (state) => {
-        if (!cancelled) onReady(state);
+        if (!signal.aborted) onReady(state);
       },
       (error: unknown) => {
-        if (!cancelled) onError(error);
+        if (!signal.aborted) onError(error);
       },
     );
   });
   return () => {
-    cancelled = true;
+    controller.abort();
     // The cache can stay alive for model subscriptions, but a new Chat must
     // get a new socket and fresh replay, not the old consumer's snapshot.
     if (started) transport.close();

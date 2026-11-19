@@ -182,3 +182,80 @@ test("StrictMode skips the probed socket, while a true Chat remount gets fresh r
   assert.equal(nextState.history[0].id, "2");
   assert.notEqual(nextState, firstState);
 });
+
+for (const handoff of [false, true]) {
+  test(
+    handoff
+      ? "abandoning a queued Chat does not cancel a live handoff"
+      : "abandoning a queued Chat does not open a socket after the prior close",
+    async (t) => {
+      const sockets = [];
+      class MockWebSocket {
+        static OPEN = 1;
+        static CLOSING = 2;
+        static CLOSED = 3;
+        readyState = MockWebSocket.OPEN;
+        constructor() {
+          sockets.push(this);
+          queueMicrotask(() => {
+            this.onopen?.();
+            this.onmessage?.({
+              data: JSON.stringify({ type: "state", history: [] }),
+            });
+          });
+        }
+        close() {
+          this.readyState = MockWebSocket.CLOSING;
+        }
+        finishClose() {
+          assert.equal(this.readyState, MockWebSocket.CLOSING);
+          this.readyState = MockWebSocket.CLOSED;
+          this.onclose?.({ code: 1000 });
+        }
+      }
+      const originalWebSocket = globalThis.WebSocket;
+      globalThis.WebSocket = MockWebSocket;
+      t.after(() => {
+        globalThis.WebSocket = originalWebSocket;
+      });
+
+      const url = `ws://chat-delayed-close-${handoff ? "handoff" : "abandoned"}`;
+      const transport = acquireTransport(url);
+      t.after(() => releaseTransport(url));
+      const mount = () => {
+        let dispose;
+        const ready = new Promise((resolve, reject) => {
+          dispose = startChatConnection(transport, resolve, reject);
+        });
+        return { ready, dispose };
+      };
+
+      const first = mount();
+      const firstState = await first.ready;
+      first.dispose();
+      assert.equal(sockets[0].readyState, MockWebSocket.CLOSING);
+
+      const stopAbandoned = startChatConnection(
+        transport,
+        assert.fail,
+        assert.fail,
+      );
+      // Let the mount enter waitForState before cleaning it up. For the
+      // handoff case, both attempts must be waiting on the same close.
+      const overlapping = handoff ? mount() : null;
+      await Promise.resolve();
+      assert.equal(sockets.length, 1);
+      stopAbandoned();
+      sockets[0].finishClose();
+      if (!handoff) {
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(sockets.length, 1);
+      }
+
+      const live = overlapping ?? mount();
+      t.after(live.dispose);
+      assert.notEqual(await live.ready, firstState);
+      assert.equal(sockets.length, 2);
+    },
+  );
+}

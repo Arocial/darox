@@ -16,6 +16,10 @@ import {
   createChatSnapshotTracker,
   startChatConnection,
 } from "@/components/darox-ui/chat-connection-lifecycle";
+import {
+  getAcknowledgedInputClientId,
+  getStartedUserMessage,
+} from "@/components/darox-ui/chat-input-ack";
 import { AgentIdContext } from "@/components/darox-ui/agent-id-context";
 import { SessionPathContext } from "@/components/darox-ui/session-path-context";
 import { AgentNameContext } from "@/components/darox-ui/agent-name-context";
@@ -215,14 +219,9 @@ function AgentChat({
   >([]);
   const applyUserBoundary = useCallback(
     (cmd: BackendCommand) => {
-      const payload = cmd.payload as
-        | { type?: unknown; status?: unknown; message?: unknown }
-        | undefined;
+      const message = getStartedUserMessage(cmd);
+      if (!message) return;
       const clientMessageId = cmd.client_message_id;
-      if (payload?.type !== "message" || payload.status !== "started") return;
-      const message = payload.message as UIMessage | undefined;
-      if (!message || message.role !== "user" || typeof message.id !== "string")
-        return;
       if (
         typeof clientMessageId === "string" &&
         seenClientMessageIdsRef.current.has(clientMessageId)
@@ -254,11 +253,6 @@ function AgentChat({
       chat.setMessages((current) =>
         reconcileServerUserMessages(current, [echoedMessage]),
       );
-      if (typeof clientMessageId === "string") {
-        setPendingUserMessages((current) =>
-          current.filter((item) => item.clientMessageId !== clientMessageId),
-        );
-      }
     },
     [chat.setMessages],
   );
@@ -427,30 +421,26 @@ function AgentChat({
         | {
             type?: unknown;
             status?: unknown;
-            message?: unknown;
             command?: unknown;
           }
         | undefined;
-      const clientMessageId = cmd.client_message_id;
+      const clientMessageId = getAcknowledgedInputClientId(cmd);
       const inputId = cmd.input_id;
+      // A snapshot can replace the ordered boundary before the SDK drains it.
+      if (clientMessageId !== undefined) {
+        setPendingUserMessages((current) =>
+          current.filter((item) => item.clientMessageId !== clientMessageId),
+        );
+      }
       if (
         payload?.type === "command" &&
         payload.status === "accepted" &&
         typeof inputId === "string"
       ) {
-        if (typeof clientMessageId === "string") {
-          setPendingUserMessages((current) =>
-            current.filter(
-              (pendingMessage) =>
-                pendingMessage.clientMessageId !== clientMessageId,
-            ),
-          );
-        }
         setCommandInputs((current) => {
           const next: CommandInputItem = {
             inputId,
-            clientMessageId:
-              typeof clientMessageId === "string" ? clientMessageId : undefined,
+            clientMessageId,
             beforeMessageIndex: chat.messages.length,
             command: payload.command,
             status: "accepted",

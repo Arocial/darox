@@ -86,7 +86,8 @@ an open segment mid-part.
 
 User input remains enabled while a retained turn is busy. The composer sends a
 reply without optimistically appending it or creating another response stream.
-The matching typed `cmd-client-input` lifecycle event clears pending UI. The
+The matching typed `cmd-client-input` lifecycle event clears pending UI on
+receipt, even if a recovery snapshot supersedes the queued user echo. The
 backend's started message payload remains the single source of truth for
 inserting a user message into the visible timeline: it closes the preceding AI
 SDK assistant segment and starts another on the same WebSocket, while

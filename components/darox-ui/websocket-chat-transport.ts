@@ -122,10 +122,13 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     this.url = options.url;
   }
 
-  private async ensureOpen(): Promise<void> {
+  private async ensureOpen(signal?: AbortSignal): Promise<void> {
     if (this.closingPromise) {
       await this.closingPromise;
     }
+    // An abandoned Chat can still be waiting for the prior socket to close.
+    // Cancel just its attempt, without preventing another waiter from opening.
+    if (signal?.aborted) throw new WebSocketConnectionClosedError();
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       return;
     }
@@ -209,8 +212,9 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     };
   }
 
-  public async waitForState(): Promise<SessionState> {
-    await this.ensureOpen();
+  public async waitForState(signal?: AbortSignal): Promise<SessionState> {
+    await this.ensureOpen(signal);
+    if (signal?.aborted) throw new WebSocketConnectionClosedError();
     if (this.latestState) return this.latestState;
     return new Promise<SessionState>((resolve, reject) => {
       const timer = setTimeout(() => {
