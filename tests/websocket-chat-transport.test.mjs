@@ -363,6 +363,72 @@ function emitUser(socket, id) {
   return message;
 }
 
+test("a submitted input starts waiting before the first output chunk", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t);
+  const reply = {
+    id: "question",
+    role: "user",
+    parts: [{ type: "text", text: "question" }],
+  };
+  await transport.sendUserInput(reply);
+  assert.deepEqual(socket.sent, [{ reply }]);
+
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  const input = emitUser(socket, "question");
+  assert.deepEqual(transport.takeUserBoundary().payload.message, input);
+  chat.messages = [input];
+  const reading = chat.resumeStream();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(chat.status, "submitted");
+  assert.deepEqual(chat.messages, [input]);
+
+  emitText(socket, "answer", "reply");
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  await reading;
+  assert.equal(chat.status, "ready");
+  assert.deepEqual(
+    chat.messages.map((message) => message.parts[0].text),
+    ["question", "reply"],
+  );
+});
+
+test("a user boundary closes a claimed waiting stream before the next segment", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t);
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  const waiting = chat.resumeStream();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(chat.status, "submitted");
+
+  const input = emitUser(socket, "question");
+  await waiting;
+  assert.deepEqual(chat.messages, []);
+  assert.deepEqual(transport.takeUserBoundary().payload.message, input);
+  chat.messages = [input];
+  const reading = chat.resumeStream();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(chat.status, "submitted");
+  emitText(socket, "answer", "reply");
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  await reading;
+  assert.deepEqual(
+    chat.messages.map((message) => message.parts[0].text),
+    ["question", "reply"],
+  );
+});
+
+test("a busy snapshot starts waiting and an empty turn returns to ready", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t);
+  socket.emit({ type: "state", history: [], busy: true });
+  const reading = chat.resumeStream();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(chat.status, "submitted");
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  await reading;
+  assert.equal(chat.status, "ready");
+  assert.deepEqual(chat.messages, []);
+  assert.equal(transport.hasTimelineEntries, false);
+});
+
 test("a second resume never takes half a text part from its reader", async (t) => {
   const { transport, socket, chat } = await openTimeline(t);
   socket.emit({ type: "cmd-turn-state", busy: true });

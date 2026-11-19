@@ -328,6 +328,11 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     if (!segment) return;
     this.incomingSegment = null;
     segment.sealed = true;
+    // An unclaimed waiting segment has nothing to replay across a boundary.
+    if (!segment.controller && segment.chunks.length === 0) {
+      this.timeline.pop();
+      return;
+    }
     this.flushSegment(segment);
     if (segment.controller) {
       segment.controller.close();
@@ -423,7 +428,12 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
       }
       if (msg.type === "cmd-turn-state" && this.latestState) {
         this.latestState.busy = command.busy === true;
-        if (!this.latestState.busy) this.sealSegment();
+        if (!this.latestState.busy) {
+          this.sealSegment();
+        } else if (!this.incomingSegment) {
+          this.newSegment();
+          this.notifyTimelineReady();
+        }
       } else if (msg.type === "cmd-client-input") {
         const payload = command.payload as
           | { type?: unknown; status?: unknown }
@@ -439,6 +449,8 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
           }
           this.sealSegment();
           this.timeline.push({ type: "user", command });
+          // Let the SDK wait for output only after it has inserted this input.
+          if (this.latestState?.busy) this.newSegment();
           this.notifyTimelineReady();
         }
       }
@@ -484,6 +496,7 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
         this.resetTimeline();
         this.pendingCommands = [];
         this.latestState = state;
+        if (state.busy) this.newSegment();
         this.modelListeners.forEach((listener) => {
           listener(state.model);
         });
