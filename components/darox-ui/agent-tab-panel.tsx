@@ -12,6 +12,10 @@ import {
   type AgentTab,
   type SessionView,
 } from "@/components/darox-ui/agent-store";
+import {
+  createChatSnapshotTracker,
+  startChatConnection,
+} from "@/components/darox-ui/chat-connection-lifecycle";
 import { AgentIdContext } from "@/components/darox-ui/agent-id-context";
 import { SessionPathContext } from "@/components/darox-ui/session-path-context";
 import { AgentNameContext } from "@/components/darox-ui/agent-name-context";
@@ -23,7 +27,9 @@ import {
   releaseTransport,
   httpBaseToWsUrl,
   WebSocketConnectionClosedError,
+  type BackendCommand,
   type SessionState,
+  type WebSocketChatTransport,
 } from "@/components/darox-ui/websocket-chat-transport";
 import { ModelPill } from "@/components/darox-ui/model-pill";
 import { notifyTurnCompletion } from "@/lib/turn-notifications";
@@ -73,11 +79,7 @@ function getClientMessageId(message: UIMessage): string | undefined {
 function ensureUniqueMessageIds(messages: UIMessage[]): UIMessage[] {
   const usedIds = new Set<string>();
 
-  // Keep the state snapshot's array identity when no repair is needed. The
-  // transport replays that same snapshot whenever the state listener is
-  // resubscribed (for example when the active session changes), and AgentChat
-  // uses the identity to avoid replacing newer streamed messages with the
-  // initial history.
+  // Avoid copying a history that needs no ID repairs.
   if (
     messages.every((message) => {
       if (usedIds.has(message.id)) return false;
@@ -160,8 +162,9 @@ function AgentChat({
   agentName,
   status,
   workspace,
-  initialMessages,
-  streamMode,
+  initialState,
+  transport,
+  url,
   visible,
 }: {
   agentId: string;
@@ -169,17 +172,16 @@ function AgentChat({
   agentName: string;
   status: string;
   workspace: string;
-  initialMessages: UIMessage[];
-  streamMode: StreamMode;
+  initialState: SessionState | null;
+  transport: WebSocketChatTransport<UIMessage>;
+  url: string;
   visible: boolean;
 }) {
   const apiBase = useBackendStore((s) => s.apiBase);
-
-  const url = useMemo(
-    () => httpBaseToWsUrl(apiBase, sessionPath, streamMode),
-    [apiBase, sessionPath, streamMode],
+  const initialMessages = useMemo(
+    () => (initialState ? ensureUniqueMessageIds(initialState.history) : []),
+    [initialState],
   );
-  const transport = useMemo(() => acquireTransport(url), [url]);
 
   const chat = useChat({
     id: `${agentId}:${agentName}`,
@@ -199,10 +201,11 @@ function AgentChat({
   }, [agentId, sessionPath, latestUserMessageId]);
 
   const resumePromiseRef = useRef<Promise<void> | null>(null);
-  const pendingUserMessagesRef = useRef<UIMessage[]>([]);
-  const userBoundaryDrainRef = useRef<Promise<void> | null>(null);
+  const timelineReadyRef = useRef(false);
   const seenClientMessageIdsRef = useRef(new Set<string>());
-  const appliedTimelineRef = useRef<SessionState["timeline"] | null>(null);
+  const [subscribeToSnapshots] = useState(() =>
+    createChatSnapshotTracker(initialState),
+  );
   const [pendingUserMessages, setPendingUserMessages] = useState<
     PendingUserMessage[]
   >([]);
@@ -210,59 +213,92 @@ function AgentChat({
   const [compactionMarkers, setCompactionMarkers] = useState<
     CompactionMarkerItem[]
   >([]);
-  const resumeChatStream = useCallback(() => {
-    if (resumePromiseRef.current) return;
+  const applyUserBoundary = useCallback(
+    (cmd: BackendCommand) => {
+      const payload = cmd.payload as
+        | { type?: unknown; status?: unknown; message?: unknown }
+        | undefined;
+      const clientMessageId = cmd.client_message_id;
+      if (payload?.type !== "message" || payload.status !== "started") return;
+      const message = payload.message as UIMessage | undefined;
+      if (!message || message.role !== "user" || typeof message.id !== "string")
+        return;
+      if (
+        typeof clientMessageId === "string" &&
+        seenClientMessageIdsRef.current.has(clientMessageId)
+      )
+        return;
+      if (typeof clientMessageId === "string") {
+        seenClientMessageIdsRef.current.add(clientMessageId);
+      }
+      const echoedMessage =
+        typeof clientMessageId === "string"
+          ? {
+              ...message,
+              // The backend message id can be shared by every accepted input
+              // in one retained turn. The client id is unique per submission
+              // and also replaces the matching optimistic message in-place.
+              id: clientMessageId,
+              metadata: {
+                ...(message.metadata as object | undefined),
+                custom: {
+                  ...(message.metadata as { custom?: Record<string, unknown> })
+                    ?.custom,
+                  chatInputEventResult: {
+                    client_message_id: clientMessageId,
+                  },
+                },
+              },
+            }
+          : message;
+      chat.setMessages((current) =>
+        reconcileServerUserMessages(current, [echoedMessage]),
+      );
+      if (typeof clientMessageId === "string") {
+        setPendingUserMessages((current) =>
+          current.filter((item) => item.clientMessageId !== clientMessageId),
+        );
+      }
+    },
+    [chat.setMessages],
+  );
 
-    const resumePromise = chat.resumeStream();
-    resumePromiseRef.current = resumePromise;
-    const clearResume = () => {
-      if (resumePromiseRef.current === resumePromise) {
-        resumePromiseRef.current = null;
+  const resumeChatStream = useCallback(() => {
+    if (
+      !timelineReadyRef.current ||
+      resumePromiseRef.current ||
+      !transport.hasTimelineEntries
+    )
+      return;
+
+    const drain = async () => {
+      while (timelineReadyRef.current && transport.hasTimelineEntries) {
+        const boundary = transport.takeUserBoundary();
+        if (boundary) {
+          applyUserBoundary(boundary);
+        } else {
+          await chat.resumeStream();
+        }
       }
     };
-    void resumePromise.then(clearResume, clearResume);
-  }, [chat.resumeStream]);
-
-  const queueServerUserMessage = useCallback(
-    (message: UIMessage) => {
-      transport.splitAtUserMessage();
-      pendingUserMessagesRef.current.push(message);
-      if (userBoundaryDrainRef.current) return;
-
-      // Closing the controller is synchronous, but AI SDK may still have
-      // queued update jobs. Wait for that consumer to settle before inserting
-      // the user boundary, otherwise a late write can appear below the user.
-      const precedingSegment = resumePromiseRef.current;
-      const drain = Promise.resolve(precedingSegment).then(() => {
-        const pending = pendingUserMessagesRef.current.splice(0);
-        if (pending.length > 0) {
-          chat.setMessages((prev) =>
-            reconcileServerUserMessages(prev, pending),
-          );
-          const confirmedIds = new Set(
-            pending
-              .map(getClientMessageId)
-              .filter((id): id is string => id !== undefined),
-          );
-          setPendingUserMessages((current) =>
-            current.filter(
-              (pendingMessage) =>
-                !confirmedIds.has(pendingMessage.clientMessageId),
-            ),
-          );
-        }
-        if (userBoundaryDrainRef.current === drain) {
-          userBoundaryDrainRef.current = null;
-        }
-        if (pendingUserMessagesRef.current.length > 0) {
-          queueServerUserMessage(pendingUserMessagesRef.current.shift()!);
-          return;
-        }
+    // Register the drain before it can call into the SDK or a state updater.
+    const promise = Promise.resolve().then(drain);
+    resumePromiseRef.current = promise;
+    void promise.then(
+      () => {
+        resumePromiseRef.current = null;
         resumeChatStream();
-      });
-      userBoundaryDrainRef.current = drain;
-    },
-    [chat.setMessages, resumeChatStream, transport],
+      },
+      (error: unknown) => {
+        resumePromiseRef.current = null;
+        console.error("Failed to read chat timeline", error);
+      },
+    );
+  }, [applyUserBoundary, chat.resumeStream, transport]);
+
+  useEffect(
+    () => transport.onTimelineReady(resumeChatStream),
+    [transport, resumeChatStream],
   );
 
   useEffect(() => {
@@ -298,21 +334,10 @@ function AgentChat({
     setBusy(agentId, agentName, false);
   }, [status, agentId, agentName, setBusy]);
 
-  useEffect(
-    () => () => setBusy(agentId, agentName, false),
-    [agentId, agentName, setBusy],
-  );
-
   const applyBusyState = useCallback(
     (busy: boolean) => {
       const turnEnded = busyRef.current && !busy;
       busyRef.current = busy;
-      if (busy) {
-        transport.beginBusyEpoch();
-        resumeChatStream();
-      } else {
-        transport.endBusyEpoch();
-      }
       setBusy(agentId, agentName, busy);
       if (busy) setCompletionUnread(agentId, agentName, false);
       if (!turnEnded || (isActive && document.hasFocus())) return;
@@ -325,11 +350,9 @@ function AgentChat({
       agentName,
       apiBase,
       isActive,
-      resumeChatStream,
       sessionPath,
       setBusy,
       setCompletionUnread,
-      transport,
       workspace,
     ],
   );
@@ -347,17 +370,20 @@ function AgentChat({
     };
   }, [isActive, agentId, clearCompletionUnread]);
 
-  // Apply a state that arrived after the loader snapshot before subscribing to
-  // replayed commands. onState immediately emits its cached state, so ignore
-  // the exact history array already used to initialize useChat. This also
-  // prevents React Strict Mode's second effect setup from overwriting commands
-  // drained during the first setup.
+  // Keep one subscription across visibility changes. Resubscribing would
+  // interrupt a pending snapshot application as well as emit the cached state.
+  const snapshotCallbacksRef = useRef({ applyBusyState, resumeChatStream });
+  useEffect(() => {
+    snapshotCallbacksRef.current = { applyBusyState, resumeChatStream };
+  }, [applyBusyState, resumeChatStream]);
+
   useEffect(
     () =>
-      transport.onState((state) => {
-        applyBusyState(state.busy);
-        if (state.timeline !== appliedTimelineRef.current) {
-          appliedTimelineRef.current = state.timeline;
+      subscribeToSnapshots(transport, {
+        prepare: (state) => {
+          snapshotCallbacksRef.current.applyBusyState(state.busy);
+          // Record timeline markers before commands from the new connection
+          // can update them. Only history waits for the old SDK drain.
           let messageIndex = 0;
           const commands: CommandInputItem[] = [];
           const compactions: CompactionMarkerItem[] = [];
@@ -374,21 +400,23 @@ function AgentChat({
                 error: entry.error,
               });
             } else if (entry.type === "compaction") {
-              compactions.push({
-                ...entry,
-                beforeMessageIndex: messageIndex,
-              });
+              compactions.push({ ...entry, beforeMessageIndex: messageIndex });
             }
           }
           setCommandInputs(commands);
           setCompactionMarkers(compactions);
-        }
-        if (state.history === initialMessages) return;
-        chat.setMessages((current) =>
-          preserveUserMessageIds(current, state.history),
-        );
+        },
+        currentDrain: () => resumePromiseRef.current,
+        replaceHistory: (state) =>
+          chat.setMessages((current) =>
+            preserveUserMessageIds(current, state.history),
+          ),
+        setReady: (ready) => {
+          timelineReadyRef.current = ready;
+          if (ready) snapshotCallbacksRef.current.resumeChatStream();
+        },
       }),
-    [transport, chat.setMessages, initialMessages, applyBusyState],
+    [transport, chat.setMessages, subscribeToSnapshots],
   );
 
   useBackendCommands(url, (cmd) => {
@@ -435,42 +463,6 @@ function AgentChat({
         });
         return;
       }
-      if (payload?.type !== "message" || payload.status !== "started") return;
-      const message = payload.message as UIMessage | undefined;
-      if (!message || message.role !== "user" || typeof message.id !== "string")
-        return;
-      if (
-        typeof clientMessageId === "string" &&
-        seenClientMessageIdsRef.current.has(clientMessageId)
-      )
-        return;
-      if (typeof clientMessageId === "string") {
-        seenClientMessageIdsRef.current.add(clientMessageId);
-      }
-      const echoedMessage =
-        typeof clientMessageId === "string"
-          ? {
-              ...message,
-              // The backend message id can be shared by every accepted input
-              // in one retained turn. The client id is unique per submission
-              // and also replaces the matching optimistic message in-place.
-              id: clientMessageId,
-              metadata: {
-                ...(message.metadata as object | undefined),
-                custom: {
-                  ...(message.metadata as { custom?: Record<string, unknown> })
-                    ?.custom,
-                  chatInputEventResult: {
-                    client_message_id: clientMessageId,
-                  },
-                },
-              },
-            }
-          : message;
-      // The backend echo is the canonical user-message timeline boundary.
-      // Finish the preceding assistant segment before inserting it, then
-      // attach a fresh AI SDK sink for subsequent output on the same socket.
-      queueServerUserMessage(echoedMessage);
     } else if (cmd.type === "cmd-command-completed") {
       const input = cmd.input as
         | {
@@ -537,17 +529,6 @@ function AgentChat({
       updateAgent(sessionToAgentTab(cmd as unknown as SessionView));
     }
   });
-
-  // Recover a busy epoch after buffered state and commands have been applied.
-  useEffect(() => {
-    if (status !== "closed") resumeChatStream();
-  }, [status, resumeChatStream]);
-
-  useEffect(() => {
-    return () => {
-      releaseTransport(url);
-    };
-  }, [url]);
 
   const submitUserMessage = useCallback(
     async (message: UIMessage) => {
@@ -618,89 +599,88 @@ function AgentChat({
   );
 }
 
-function AgentChatLoader({
-  agentId,
-  sessionPath,
-  agentName,
-  status,
-  workspace,
-  isActive,
-  desiredStreamMode,
-}: {
+type AgentChatLoaderProps = {
   agentId: string;
   sessionPath: string;
   agentName: string;
   status: string;
   workspace: string;
   isActive: boolean;
-  desiredStreamMode: StreamMode;
-}) {
+};
+
+function AgentChatLoader({
+  desiredStreamMode,
+  ...props
+}: AgentChatLoaderProps & { desiredStreamMode: StreamMode }) {
   const apiBase = useBackendStore((state) => state.apiBase);
   const [connectionMode, setConnectionMode] = useState<StreamMode | null>(
     desiredStreamMode,
   );
-  const [initialMessages, setInitialMessages] = useState<UIMessage[] | null>(
-    null,
-  );
 
   useEffect(() => {
-    if (isActive) {
+    if (props.isActive) {
       setConnectionMode(desiredStreamMode);
     } else if (connectionMode !== desiredStreamMode) {
       setConnectionMode(null);
     }
-  }, [connectionMode, desiredStreamMode, isActive]);
+  }, [connectionMode, desiredStreamMode, props.isActive]);
 
-  useEffect(() => {
-    setInitialMessages(null);
-    if (!connectionMode) return;
+  if (!connectionMode) return <LoadingChat />;
 
-    const url = httpBaseToWsUrl(apiBase, sessionPath, connectionMode);
-    const transport = acquireTransport(url);
-    let cancelled = false;
-    transport
-      .waitForState()
-      .then((state) => {
-        if (!cancelled)
-          setInitialMessages(ensureUniqueMessageIds(state.history));
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        if (!(err instanceof WebSocketConnectionClosedError)) {
-          console.error("Failed to load session state", err);
-        }
-        setInitialMessages([]);
-      });
-    return () => {
-      cancelled = true;
-      releaseTransport(url);
-    };
-    // Status changes are lifecycle updates for the same session node. Reloading
-    // here briefly removes the command listener, so a completion-time command
-    // can be buffered and replayed on top of a snapshot that already contains
-    // the same user message.
-  }, [apiBase, connectionMode, sessionPath]);
-
-  if (initialMessages === null || connectionMode === null) {
-    return (
-      <div className="flex h-full items-center justify-center text-muted-foreground">
-        Loading history...
-      </div>
-    );
-  }
-
+  const url = httpBaseToWsUrl(apiBase, props.sessionPath, connectionMode);
   return (
-    <AgentChat
-      agentId={agentId}
-      sessionPath={sessionPath}
-      agentName={agentName}
-      status={status}
-      workspace={workspace}
-      initialMessages={initialMessages}
-      streamMode={connectionMode}
-      visible={isActive}
+    <AgentChatConnection
+      key={JSON.stringify([url, props.agentId, props.agentName])}
+      {...props}
+      url={url}
     />
   );
+}
+
+function LoadingChat() {
+  return (
+    <div className="flex h-full items-center justify-center text-muted-foreground">
+      Loading history...
+    </div>
+  );
+}
+
+function AgentChatConnection({
+  url,
+  isActive,
+  ...props
+}: AgentChatLoaderProps & { url: string }) {
+  const { agentId, agentName } = props;
+  const [connection, setConnection] = useState<{
+    transport: WebSocketChatTransport<UIMessage>;
+    initialState: SessionState | null;
+  } | null>(null);
+
+  useEffect(() => {
+    const transport = acquireTransport(url);
+    const stop = startChatConnection(
+      transport,
+      (initialState) => setConnection({ transport, initialState }),
+      (error) => {
+        if (!(error instanceof WebSocketConnectionClosedError)) {
+          console.error("Failed to load session state", error);
+        }
+        // If an opening timed out before a snapshot, recovery must not
+        // mistake that socket for an already usable connection.
+        transport.close();
+        setConnection({ transport, initialState: null });
+      },
+    );
+    return () => {
+      stop();
+      releaseTransport(url);
+      useAgentTabs.getState().setBusy(agentId, agentName, false);
+    };
+    // Status/visibility changes do not replace the Chat or its replay consumer.
+  }, [url, agentId, agentName]);
+
+  if (!connection) return <LoadingChat />;
+  return <AgentChat {...props} {...connection} url={url} visible={isActive} />;
 }
 
 export function AgentTabPanel({

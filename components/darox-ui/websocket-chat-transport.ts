@@ -56,6 +56,17 @@ export type AgentCommandResult = {
 
 const STREAM_BATCH_INTERVAL_MS = 150;
 
+type AssistantSegment = {
+  type: "assistant";
+  chunks: UIMessageChunk[];
+  sealed: boolean;
+  controller: ReadableStreamDefaultController<UIMessageChunk> | null;
+};
+
+type TimelineEntry =
+  | AssistantSegment
+  | { type: "user"; command: BackendCommand };
+
 export class WebSocketConnectionClosedError extends Error {
   constructor() {
     super("WebSocket connection closed");
@@ -72,11 +83,11 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
   private closingPromise: Promise<void> | null = null;
   private connectionTimer: ReturnType<typeof setTimeout> | null = null;
   private rejectOpening: ((error: Error) => void) | null = null;
-  private controller: ReadableStreamDefaultController<UIMessageChunk> | null =
-    null;
-  private controllerClosed = true;
-  private userBoundaryVersion = 0;
-  private pendingChunks: UIMessageChunk[] = [];
+  private timeline: TimelineEntry[] = [];
+  private timelineListeners = new Set<() => void>();
+  private incomingSegment: AssistantSegment | null = null;
+  private activeSegment: AssistantSegment | null = null;
+  private sdkReplyId: string | null = null;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private commandCompletions = new Map<
     string,
@@ -161,7 +172,9 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
           completion.reject(error);
         });
         this.commandCompletions.clear();
-        this.failController(error);
+        this.latestState = null;
+        this.pendingCommands = [];
+        this.resetTimeline(error);
         this.replaced = event.code === 4000;
         this.disconnectListeners.forEach((listener) => {
           listener(event.code);
@@ -220,8 +233,47 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     });
   }
 
+  public onTimelineReady(listener: () => void): () => void {
+    this.timelineListeners.add(listener);
+    if (this.hasTimelineEntries) listener();
+    return () => {
+      this.timelineListeners.delete(listener);
+    };
+  }
+
+  public get hasTimelineEntries(): boolean {
+    return !this.activeSegment && this.timeline.length > 0;
+  }
+
+  public takeUserBoundary(): BackendCommand | undefined {
+    const next = this.timeline[0];
+    if (this.activeSegment || next?.type !== "user") return;
+    this.timeline.shift();
+    return next.command;
+  }
+
+  private notifyTimelineReady() {
+    this.timelineListeners.forEach((listener) => {
+      listener();
+    });
+  }
+
+  private newSegment(): AssistantSegment {
+    const segment: AssistantSegment = {
+      type: "assistant",
+      chunks: [],
+      sealed: false,
+      controller: null,
+    };
+    this.incomingSegment = segment;
+    this.timeline.push(segment);
+    return segment;
+  }
+
   private enqueue(chunk: UIMessageChunk) {
-    const previous = this.pendingChunks.at(-1);
+    const fresh = this.incomingSegment === null;
+    const segment = this.incomingSegment ?? this.newSegment();
+    const previous = segment.chunks.at(-1);
     if (
       previous &&
       (chunk.type === "text-delta" || chunk.type === "reasoning-delta") &&
@@ -229,6 +281,8 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
       previous.id === chunk.id
     ) {
       previous.delta += chunk.delta;
+      previous.providerMetadata =
+        chunk.providerMetadata ?? previous.providerMetadata;
     } else if (
       previous?.type === "tool-input-delta" &&
       chunk.type === "tool-input-delta" &&
@@ -236,92 +290,92 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     ) {
       previous.inputTextDelta += chunk.inputTextDelta;
     } else {
-      this.pendingChunks.push(chunk);
+      segment.chunks.push(chunk);
     }
 
-    if (this.controller && !this.controllerClosed && !this.flushTimer) {
+    if (segment.controller && !this.flushTimer) {
       this.flushTimer = setTimeout(
-        () => this.flushPendingChunks(),
+        () => this.flushSegment(segment),
         STREAM_BATCH_INTERVAL_MS,
       );
     }
-  }
-
-  private flushPendingChunks() {
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer);
-      this.flushTimer = null;
+    // Standalone notifications can arrive outside a retained turn.
+    if (
+      chunk.type === "error" ||
+      (this.latestState?.busy === false &&
+        (chunk.type === "text-end" || chunk.type === "finish"))
+    ) {
+      this.sealSegment();
     }
-    if (!this.controller || this.controllerClosed) return;
+    if (fresh) this.notifyTimelineReady();
+  }
 
-    const chunks = this.pendingChunks.splice(0);
-    for (let index = 0; index < chunks.length; index++) {
-      const chunk = chunks[index];
-      try {
-        this.controller.enqueue(chunk);
-      } catch {
-        this.controllerClosed = true;
-        this.pendingChunks.unshift(...chunks.slice(index));
-        break;
-      }
+  private clearFlushTimer() {
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+  }
+
+  private flushSegment(segment: AssistantSegment) {
+    if (!segment.controller) return;
+    this.clearFlushTimer();
+    for (const chunk of segment.chunks.splice(0)) {
+      segment.controller.enqueue(chunk);
     }
   }
 
-  private attachController(
-    controller: ReadableStreamDefaultController<UIMessageChunk>,
-  ) {
-    if (this.controller && !this.controllerClosed) {
-      this.closeController();
+  private sealSegment() {
+    const segment = this.incomingSegment;
+    if (!segment) return;
+    this.incomingSegment = null;
+    segment.sealed = true;
+    this.flushSegment(segment);
+    if (segment.controller) {
+      segment.controller.close();
+      segment.controller = null;
+      this.activeSegment = null;
+      if (this.hasTimelineEntries) this.notifyTimelineReady();
     }
-    this.controller = controller;
-    this.controllerClosed = false;
-    this.flushPendingChunks();
   }
 
-  /** Start one retained-turn stream. Repeated busy frames are idempotent. */
-  public beginBusyEpoch() {
-    if (this.latestState) this.latestState.busy = true;
+  private claimSegment(): ReadableStream<UIMessageChunk> | null {
+    const segment = this.timeline[0];
+    if (this.activeSegment || segment?.type !== "assistant") return null;
+    this.timeline.shift();
+    return new ReadableStream<UIMessageChunk>({
+      start: (controller) => {
+        this.activeSegment = segment;
+        segment.controller = controller;
+        this.flushSegment(segment);
+        if (segment.sealed) {
+          controller.close();
+          segment.controller = null;
+          this.activeSegment = null;
+        }
+      },
+      cancel: () => {
+        if (this.activeSegment !== segment) return;
+        segment.controller = null;
+        this.activeSegment = null;
+        // A new SDK reader cannot resume a partially consumed part.
+        this.resetTimeline();
+        this.latestState = null;
+        this.ws?.close();
+      },
+    });
   }
 
-  /**
-   * Use a server-echoed user message as a timeline boundary. Chunks received
-   * before the command are flushed into the preceding assistant segment;
-   * later chunks stay buffered until the next AI SDK recovery sink attaches.
-   */
-  public splitAtUserMessage() {
-    this.userBoundaryVersion += 1;
-    this.closeController();
-  }
-
-  /** Finish the final assistant segment when the retained turn becomes idle. */
-  public endBusyEpoch() {
-    if (this.latestState) this.latestState.busy = false;
-    this.closeController();
-  }
-
-  private closeController() {
-    this.flushPendingChunks();
-    if (this.controller && !this.controllerClosed) {
-      try {
-        this.controller.close();
-      } catch {}
+  private resetTimeline(error?: Error) {
+    this.clearFlushTimer();
+    const segment = this.activeSegment;
+    this.activeSegment = null;
+    this.incomingSegment = null;
+    this.timeline = [];
+    this.sdkReplyId = null;
+    if (segment?.controller) {
+      if (error) segment.controller.error(error);
+      else segment.controller.close();
+      segment.controller = null;
     }
-    this.controller = null;
-    this.controllerClosed = true;
-  }
-
-  private failController(err: Error) {
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer);
-      this.flushTimer = null;
-    }
-    if (this.controller && !this.controllerClosed) {
-      try {
-        this.controller.error(err);
-      } catch {}
-    }
-    this.controller = null;
-    this.controllerClosed = true;
   }
 
   private handleMessage(raw: unknown) {
@@ -332,7 +386,7 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     } catch {
       return;
     }
-    if (!msg || typeof msg !== "object" || !("type" in msg)) return;
+    if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return;
 
     if (msg.type.startsWith("cmd-") || msg.type === "compaction") {
       const command = msg as BackendCommand;
@@ -365,6 +419,27 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
                 typeof command.error === "string" ? command.error : undefined,
             });
           }
+        }
+      }
+      if (msg.type === "cmd-turn-state" && this.latestState) {
+        this.latestState.busy = command.busy === true;
+        if (!this.latestState.busy) this.sealSegment();
+      } else if (msg.type === "cmd-client-input") {
+        const payload = command.payload as
+          | { type?: unknown; status?: unknown }
+          | undefined;
+        if (payload?.type === "message" && payload.status === "started") {
+          // Edit/reload use sendMessages; the SDK already inserted that user message.
+          if (
+            this.sdkReplyId !== null &&
+            command.client_message_id === this.sdkReplyId
+          ) {
+            this.sdkReplyId = null;
+            return;
+          }
+          this.sealSegment();
+          this.timeline.push({ type: "user", command });
+          this.notifyTimelineReady();
         }
       }
       if (this.commandListeners.size === 0) {
@@ -406,11 +481,7 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
           model: typeof frame.model === "string" ? frame.model : null,
           busy: frame.busy === true,
         };
-        this.pendingChunks = [];
-        if (this.flushTimer) {
-          clearTimeout(this.flushTimer);
-          this.flushTimer = null;
-        }
+        this.resetTimeline();
         this.pendingCommands = [];
         this.latestState = state;
         this.modelListeners.forEach((listener) => {
@@ -440,21 +511,31 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
 
   sendMessages: ChatTransport<UI_MESSAGE>["sendMessages"] = async (options) => {
     const reply = this.extractReply(options.messages);
-    await this.ensureOpen();
-    const stream = new ReadableStream<UIMessageChunk>({
-      start: (controller) => {
-        this.attachController(controller);
+    const state = await this.waitForState();
+    if (state.busy || this.activeSegment || this.timeline.length) {
+      throw new Error("Cannot edit or retry while an answer is being read");
+    }
+    const clientMessageId = createUuid();
+    const metadata = reply.metadata as
+      | { custom?: Record<string, unknown> }
+      | undefined;
+    const request = {
+      ...reply,
+      metadata: {
+        ...metadata,
+        custom: {
+          ...metadata?.custom,
+          chatInputEventResult: { client_message_id: clientMessageId },
+        },
       },
-      cancel: () => {
-        this.controller = null;
-        this.controllerClosed = true;
-      },
-    });
-
+    };
+    this.newSegment();
+    const stream = this.claimSegment()!;
+    this.sdkReplyId = clientMessageId;
     try {
-      this.ws!.send(JSON.stringify({ reply }));
+      this.ws!.send(JSON.stringify({ reply: request }));
     } catch (err) {
-      this.failController(err instanceof Error ? err : new Error(String(err)));
+      this.resetTimeline(err instanceof Error ? err : new Error(String(err)));
     }
 
     return stream;
@@ -517,51 +598,8 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
 
   reconnectToStream: ChatTransport<UI_MESSAGE>["reconnectToStream"] =
     async () => {
-      const userBoundaryVersion = this.userBoundaryVersion;
-      // If a previous close() is still tearing the socket down, wait for its
-      // onclose to fire before opening a new one. Avoids Strict-Mode churn
-      // where mount → unmount → mount races a CONNECTING socket against a new
-      // ensureOpen(), and prevents the stale onclose from clobbering the new
-      // controller.
-      if (this.closingPromise) {
-        await this.closingPromise;
-      }
-      await this.ensureOpen();
-      // A replayed input can split the timeline while recovery is awaiting the
-      // socket. Its drain waits for this recovery, so it must not attach a sink
-      // that consumes the next segment and stays open until the turn ends.
-      if (
-        this.latestState?.busy !== true ||
-        userBoundaryVersion !== this.userBoundaryVersion
-      )
-        return null;
-
-      // Avoid close the previous controller on remount of strict-mode.
-      // We didn't close the controller on unmount, So we wait for previous controller
-      // to finish by itself.
-      for (let i = 0; i < 10; i++) {
-        if (!this.controller || this.controllerClosed) break;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      if (
-        this.latestState?.busy !== true ||
-        userBoundaryVersion !== this.userBoundaryVersion
-      )
-        return null;
-      if (this.controller && !this.controllerClosed) {
-        this.closeController();
-      }
-
-      const stream = new ReadableStream<UIMessageChunk>({
-        start: (controller) => {
-          this.attachController(controller);
-        },
-        cancel: () => {
-          this.controller = null;
-          this.controllerClosed = true;
-        },
-      });
-      return stream;
+      if (!this.connected || !this.latestState) return null;
+      return this.claimSegment();
     };
 
   close() {
@@ -579,8 +617,8 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     const ws = this.ws;
     this.ws = null;
     this.openPromise = null;
-    this.closeController();
-    this.pendingChunks = [];
+    this.resetTimeline();
+    this.pendingCommands = [];
 
     if (!ws) return;
 

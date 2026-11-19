@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import {
+  createChatSnapshotTracker,
+  startChatConnection,
+} from "../components/darox-ui/chat-connection-lifecycle.ts";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("@/")) {
+      return nextResolve(
+        new URL(`../${specifier.slice(2)}.ts`, import.meta.url).href,
+        context,
+      );
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { acquireTransport, releaseTransport } = await import(
+  "../components/darox-ui/websocket-chat-transport.ts"
+);
+
+function mockSnapshotTransport() {
+  let snapshot;
+  const stateListeners = new Set();
+  const disconnectListeners = new Set();
+  return {
+    onState(listener) {
+      stateListeners.add(listener);
+      if (snapshot) listener(snapshot);
+      return () => stateListeners.delete(listener);
+    },
+    onDisconnect(listener) {
+      disconnectListeners.add(listener);
+      return () => disconnectListeners.delete(listener);
+    },
+    receive(state) {
+      snapshot = state;
+      for (const listener of stateListeners) listener(state);
+    },
+    disconnect() {
+      snapshot = undefined;
+      for (const listener of disconnectListeners) listener();
+    },
+  };
+}
+
+test("effect replay preserves live messages after normalized initial history", () => {
+  const transport = mockSnapshotTransport();
+  const initialState = { history: [{ id: "duplicate" }, { id: "duplicate" }] };
+  transport.receive(initialState);
+  const subscribe = createChatSnapshotTracker(initialState);
+  let prepared = 0;
+  let ready = false;
+  // AgentChat can start with a different history array after repairing IDs.
+  let messages = [initialState.history[0], { id: "duplicate:1" }];
+  const callbacks = {
+    prepare: () => prepared++,
+    currentDrain: () => null,
+    replaceHistory: (state) => {
+      messages = state.history;
+    },
+    setReady: (value) => {
+      ready = value;
+    },
+  };
+  const cleanup = subscribe(transport, callbacks);
+  const liveMessages = [...messages, { id: "live" }];
+  messages = liveMessages;
+  assert.equal(ready, true);
+  assert.equal(prepared, 1);
+
+  cleanup();
+  assert.equal(ready, false);
+  const unsubscribe = subscribe(transport, callbacks);
+  transport.receive(initialState);
+  assert.equal(ready, true);
+  assert.equal(prepared, 1);
+  assert.equal(messages, liveMessages);
+  unsubscribe();
+});
+
+test("recovery waits for the old drain and only applies the latest snapshot", async () => {
+  const transport = mockSnapshotTransport();
+  const subscribe = createChatSnapshotTracker(null);
+  let finish;
+  const oldDrain = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const applied = [];
+  let ready = false;
+  const cleanup = subscribe(transport, {
+    prepare() {},
+    currentDrain: () => oldDrain,
+    replaceHistory: (state) => applied.push(state),
+    setReady: (value) => {
+      ready = value;
+    },
+  });
+  transport.receive({ history: [{ id: "disconnected" }] });
+  transport.disconnect();
+  transport.receive({ history: [{ id: "superseded" }] });
+  const latest = { history: [{ id: "latest" }] };
+  transport.receive(latest);
+  assert.deepEqual(applied, []);
+  assert.equal(ready, false);
+
+  finish();
+  await oldDrain;
+  assert.deepEqual(applied, [latest]);
+  assert.equal(ready, true);
+  cleanup();
+});
+
+test("StrictMode skips the probed socket, while a true Chat remount gets fresh replay", async (t) => {
+  const sockets = [];
+  class MockWebSocket {
+    static OPEN = 1;
+    static CLOSED = 3;
+    readyState = 1;
+    constructor() {
+      sockets.push(this);
+      const id = String(sockets.length);
+      queueMicrotask(() => {
+        this.onopen?.();
+        this.onmessage?.({
+          data: JSON.stringify({
+            type: "state",
+            history: [{ type: "message", message: { id } }],
+          }),
+        });
+      });
+    }
+    close() {
+      this.readyState = MockWebSocket.CLOSED;
+      this.onclose?.({ code: 1000 });
+    }
+  }
+  const originalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = MockWebSocket;
+  t.after(() => {
+    globalThis.WebSocket = originalWebSocket;
+  });
+  const url = "ws://chat-remount";
+  // A ModelPill-like subscriber keeps the URL cache entry alive throughout.
+  const cachedTransport = acquireTransport(url);
+  t.after(() => releaseTransport(url));
+  const mount = () => {
+    let dispose;
+    const ready = new Promise((resolve, reject) => {
+      const transport = acquireTransport(url);
+      assert.equal(transport, cachedTransport);
+      const stop = startChatConnection(transport, resolve, reject);
+      dispose = () => {
+        stop();
+        releaseTransport(url);
+      };
+    });
+    return { ready, dispose };
+  };
+
+  // A StrictMode probe is set up and cleaned up before the real setup.
+  const probe = startChatConnection(
+    acquireTransport(url),
+    assert.fail,
+    assert.fail,
+  );
+  probe();
+  releaseTransport(url);
+  const first = mount();
+  const firstState = await first.ready;
+  assert.equal(firstState.history[0].id, "1");
+  assert.equal(sockets.length, 1);
+  first.dispose();
+  assert.equal(sockets[0].readyState, MockWebSocket.CLOSED);
+
+  const next = mount();
+  t.after(next.dispose);
+  const nextState = await next.ready;
+  assert.equal(nextState.history[0].id, "2");
+  assert.notEqual(nextState, firstState);
+});

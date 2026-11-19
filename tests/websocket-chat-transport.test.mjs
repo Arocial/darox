@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Chat } from "@ai-sdk/react";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
@@ -49,10 +50,8 @@ test("explicit stop cancels a recovered turn while preserving final output and c
   });
   const transport = new WebSocketChatTransport({ url: "ws://test" });
   t.after(() => transport.close());
-  transport.onCommand((frame) => {
-    if (frame.type === "cmd-turn-state" && !frame.busy)
-      transport.endBusyEpoch();
-  });
+  await transport.waitForState();
+  sockets[0].receive({ type: "text-start", id: "answer" });
   const stream = await transport.reconnectToStream({ chatId: "test" });
   const reader = stream.getReader();
   const socket = sockets[0];
@@ -62,13 +61,11 @@ test("explicit stop cancels a recovered turn while preserving final output and c
   const finalChunk = { type: "finish", finishReason: "stop" };
   socket.receive(finalChunk);
   socket.receive({ type: "cmd-turn-state", busy: false });
+  assert.equal((await reader.read()).value.type, "text-start");
   assert.deepEqual(await reader.read(), { value: finalChunk, done: false });
   assert.equal((await reader.read()).done, true);
   assert.equal(transport.connected, true);
 
-  transport.beginBusyEpoch();
-  const nextStream = await transport.reconnectToStream({ chatId: "test" });
-  await nextStream.cancel();
   transport.close();
   assert.deepEqual(socket.sent, [{ cancel: true }]);
   assert.throws(() => transport.cancelTurn(), /disconnected/);
@@ -314,85 +311,147 @@ test("session URLs use full node paths through the Manager proxy", async (t) => 
   }
 });
 
-test("a replayed user boundary invalidates a recovery before its sink attaches", async (t) => {
-  const sockets = [];
-  class MockWebSocket {
+async function openTimeline(t) {
+  let socket;
+  class MockSocket {
     static OPEN = 1;
     static CLOSED = 3;
     readyState = 1;
+    sent = [];
     constructor() {
-      sockets.push(this);
+      socket = this;
       queueMicrotask(() => {
-        this.onopen?.();
-        this.receive({ type: "state", history: [], busy: true });
+        this.onopen();
+        this.emit({ type: "state", history: [], busy: false });
       });
     }
-    receive(frame) {
-      this.onmessage?.({ data: JSON.stringify(frame) });
+    send(raw) {
+      this.sent.push(JSON.parse(raw));
+    }
+    emit(frame) {
+      this.onmessage({ data: JSON.stringify(frame) });
     }
     close() {
       this.readyState = 3;
       this.onclose?.({ code: 1000 });
     }
   }
-  const originalWebSocket = globalThis.WebSocket;
-  globalThis.WebSocket = MockWebSocket;
-  const transport = new WebSocketChatTransport({ url: "ws://task-replay" });
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = MockSocket;
+  const transport = new WebSocketChatTransport({ url: "ws://timeline" });
   t.after(() => {
     transport.close();
-    globalThis.WebSocket = originalWebSocket;
+    globalThis.WebSocket = original;
   });
   await transport.waitForState();
+  return { transport, socket, chat: new Chat({ transport }) };
+}
 
-  const recovering = transport.reconnectToStream({ chatId: "worker" });
-  transport.splitAtUserMessage();
-  const chunk = { type: "text-start", id: "task-output" };
-  sockets[0].receive(chunk);
-  assert.equal(await recovering, null);
+function emitText(socket, id, text) {
+  socket.emit({ type: "text-start", id });
+  socket.emit({ type: "text-delta", id, delta: text });
+  socket.emit({ type: "text-end", id });
+}
 
-  const stream = await transport.reconnectToStream({ chatId: "worker" });
-  const reader = stream.getReader();
-  assert.deepEqual(await reader.read(), { value: chunk, done: false });
-  transport.endBusyEpoch();
-  assert.equal((await reader.read()).done, true);
+function emitUser(socket, id) {
+  const message = { id, role: "user", parts: [{ type: "text", text: id }] };
+  socket.emit({
+    type: "cmd-client-input",
+    input_id: id,
+    payload: { type: "message", status: "started", message },
+  });
+  return message;
+}
+
+test("a second resume never takes half a text part from its reader", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t);
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  socket.emit({ type: "text-start", id: "a" });
+  socket.emit({ type: "text-delta", id: "a", delta: "first " });
+  const reading = chat.resumeStream();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    await transport.reconnectToStream({ chatId: "duplicate" }),
+    null,
+  );
+  socket.emit({ type: "text-delta", id: "a", delta: "second" });
+  socket.emit({ type: "text-end", id: "a" });
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  await reading;
+  assert.equal(chat.error, undefined);
+  assert.equal(chat.messages[0].parts[0].text, "first second");
 });
 
-test("a user boundary closes the attached segment without consuming the next segment", async (t) => {
-  class MockWebSocket {
-    static OPEN = 1;
-    static CLOSED = 3;
-    readyState = 1;
-    constructor() {
-      queueMicrotask(() => {
-        this.onopen?.();
-        this.onmessage?.({
-          data: JSON.stringify({ type: "state", history: [], busy: true }),
-        });
-      });
-    }
-    close() {
-      this.readyState = 3;
-      this.onclose?.({ code: 1000 });
-    }
-  }
-  const originalWebSocket = globalThis.WebSocket;
-  globalThis.WebSocket = MockWebSocket;
-  const transport = new WebSocketChatTransport({ url: "ws://task-boundary" });
-  t.after(() => {
-    transport.close();
-    globalThis.WebSocket = originalWebSocket;
-  });
-  await transport.waitForState();
-  const preceding = await transport.reconnectToStream({ chatId: "worker" });
-  const precedingReader = preceding.getReader();
-  const waitingRecovery = transport.reconnectToStream({ chatId: "worker" });
+test("completed output and user boundaries survive delayed readers in wire order", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t);
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  const first = emitUser(socket, "first input");
+  emitText(socket, "a", "first answer");
+  const second = emitUser(socket, "second input");
+  emitText(socket, "b", "second answer");
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  assert.equal((await transport.waitForState()).busy, false);
+
+  assert.equal(await transport.reconnectToStream({ chatId: "early" }), null);
+  assert.deepEqual(transport.takeUserBoundary().payload.message, first);
+  chat.messages = [first];
+  await chat.resumeStream();
+  assert.deepEqual(transport.takeUserBoundary().payload.message, second);
+  chat.messages = [...chat.messages, second];
+  await chat.resumeStream();
+  assert.equal(chat.error, undefined);
+  assert.deepEqual(
+    chat.messages.map((message) => message.parts[0].text),
+    ["first input", "first answer", "second input", "second answer"],
+  );
+  assert.equal(transport.hasTimelineEntries, false);
+});
+
+test("an SDK edit or reload keeps reading after its own user echo", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t);
+  const reading = chat.sendMessage({ text: "edited question" });
   await new Promise((resolve) => setImmediate(resolve));
-  transport.splitAtUserMessage();
-  assert.equal((await precedingReader.read()).done, true);
-  assert.equal(await waitingRecovery, null);
+  const reply = socket.sent[0].reply;
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  socket.emit({
+    type: "cmd-client-input",
+    input_id: "accepted-edit",
+    client_message_id:
+      reply.metadata.custom.chatInputEventResult.client_message_id,
+    payload: { type: "message", status: "started", message: reply },
+  });
+  emitText(socket, "a", "edited answer");
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  await reading;
+  assert.equal(chat.error, undefined);
+  assert.deepEqual(
+    chat.messages.map((message) => message.parts[0].text),
+    ["edited question", "edited answer"],
+  );
+  assert.equal(transport.hasTimelineEntries, false);
+});
+
+test("a late cancellation cannot detach a newer segment's reader", async (t) => {
+  const { transport, socket } = await openTimeline(t);
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  emitText(socket, "old", "old");
+  const old = await transport.reconnectToStream({ chatId: "worker" });
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  socket.emit({ type: "text-start", id: "new" });
   const next = await transport.reconnectToStream({ chatId: "worker" });
-  assert.notEqual(next, null);
-  await next.cancel();
+  await old.cancel();
+  socket.emit({ type: "text-delta", id: "new", delta: "new" });
+  socket.emit({ type: "text-end", id: "new" });
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  const chunks = [];
+  for await (const chunk of next) chunks.push(chunk);
+  assert.deepEqual(
+    chunks.map((chunk) => chunk.type),
+    ["text-start", "text-delta", "text-end"],
+  );
+  assert.equal(chunks[1].delta, "new");
+  assert.equal(transport.connected, true);
 });
 
 test("sessions without a runtime remain connectable and writable, including new task agents", async () => {
@@ -449,8 +508,8 @@ test("snapshot and started input echoes preserve input kind and unrelated metada
   t.after(() => transport.close());
   const commands = [];
   transport.onCommand((command) => commands.push(command));
-  const stream = await transport.reconnectToStream({ chatId: "test" });
-  t.after(() => stream?.cancel());
+  const waiting = transport.waitForState();
+  await new Promise((resolve) => setImmediate(resolve));
   const messages = ["shell", "collaboration"].map((inputKind) => ({
     id: inputKind,
     role: "user",
@@ -472,6 +531,7 @@ test("snapshot and started input echoes preserve input kind and unrelated metada
     history: messages.map((message) => ({ type: "message", message })),
     busy: false,
   });
+  await waiting;
   assert.deepEqual(snapshot.history, messages);
   for (const message of messages) {
     socket.receive({

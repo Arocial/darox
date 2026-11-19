@@ -63,9 +63,11 @@ The backend permits one WebSocket per session node. `acquireTransport(url)` and
 chat and model selection commands reuse the same connection. Opening a separate
 one-shot command socket would replace and close the chat socket.
 
-The transport opens lazily through `waitForState()`, `reconnectToStream()`,
-`sendMessages()`, or `sendCommand()`. A 200 ms delayed close allows React
-StrictMode's unmount/remount cycle to reuse the connection.
+The chat loader owns the socket lifecycle. A real Chat unmount closes its
+socket so a new Chat gets a fresh snapshot and replay, even when a model
+subscriber still references the transport. StrictMode's initial effect probe
+runs before the loader hands off the snapshot. Each snapshot is applied once;
+resubscribing must not replace live messages with cached history.
 
 The global stream preference is persisted as `auto`, `full`, or `concise`.
 `auto` resolves once at application startup: viewports below 768px use
@@ -74,11 +76,13 @@ mode. A preference change reconnects the visible session node immediately;
 other mounted session and subagent sockets are released, then reconnect with
 the new mode only when selected.
 
-The agent panel calls `resumeStream()` through a single-flight wrapper after
-state and buffered commands have been applied. A live started message in `cmd-client-input`
-flushes and closes the preceding sink, waits for AI SDK update jobs to settle,
-appends the echoed user message, and then attaches the next sink. Chunks that
-arrive during that handoff stay buffered in the transport.
+The transport buffers an ordered sequence of assistant segments and started
+user messages. A user echo or `busy=false` seals the preceding segment when
+its frame arrives, even without a reader. A sealed segment remains available
+until consumed. The panel drains the sequence serially after applying the
+snapshot: it waits for each SDK reader to finish before inserting the next
+user message or starting another reader. A second reader cannot take over
+an open segment mid-part.
 
 User input remains enabled while a retained turn is busy. The composer sends a
 reply without optimistically appending it or creating another response stream.
