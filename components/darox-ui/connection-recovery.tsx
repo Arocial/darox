@@ -17,12 +17,14 @@ export function ConnectionRecovery({
 }) {
   const [disconnected, setDisconnected] = useState(!transport.connected);
   const [replaced, setReplaced] = useState(transport.replaced);
+  const [unloaded, setUnloaded] = useState(transport.unloaded);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!active) return;
     setDisconnected(!transport.connected);
     setReplaced(transport.replaced);
+    setUnloaded(transport.unloaded);
     let disposed = false;
     let reconnecting = false;
     let failures = 0;
@@ -32,6 +34,7 @@ export function ConnectionRecovery({
         disposed ||
         reconnecting ||
         transport.replaced ||
+        transport.unloaded ||
         document.hidden ||
         !navigator.onLine
       )
@@ -42,7 +45,8 @@ export function ConnectionRecovery({
       setDisconnected(true);
       try {
         const current = await refreshActiveBackend();
-        if (disposed || transport.replaced || !current) return;
+        if (disposed || transport.replaced || transport.unloaded || !current)
+          return;
         transport.close();
         await transport.waitForState();
         if (!disposed) {
@@ -51,7 +55,7 @@ export function ConnectionRecovery({
           resume();
         }
       } catch {
-        if (!disposed && !transport.replaced) {
+        if (!disposed && !transport.replaced && !transport.unloaded) {
           transport.close();
           clearTimeout(timer);
           timer = setTimeout(
@@ -67,7 +71,10 @@ export function ConnectionRecovery({
       setDisconnected(true);
       setReplaced(code === 4000);
       clearTimeout(timer);
-      if (code !== 4000) timer = setTimeout(() => void recover(), 1000);
+      setUnloaded(transport.unloaded);
+      if (!transport.replaced && !transport.unloaded) {
+        timer = setTimeout(() => void recover(), 1000);
+      }
     });
     const offState = transport.onState(() => {
       if (transport.connected) {
@@ -99,21 +106,25 @@ export function ConnectionRecovery({
       role="status"
     >
       <span>
-        {replaced
-          ? "This session is open on another device."
-          : "Connection lost. Reconnecting when online…"}
+        {unloaded
+          ? "This session was unloaded."
+          : replaced
+            ? "This session is open on another device."
+            : "Connection lost. Reconnecting when online…"}
       </span>
-      <Button
-        size="sm"
-        variant="outline"
-        onClick={() => {
-          transport.replaced = false;
-          setReplaced(false);
-          setAttempt((value) => value + 1);
-        }}
-      >
-        {replaced ? "Use here" : "Reconnect"}
-      </Button>
+      {!unloaded && (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            transport.replaced = false;
+            setReplaced(false);
+            setAttempt((value) => value + 1);
+          }}
+        >
+          {replaced ? "Use here" : "Reconnect"}
+        </Button>
+      )}
     </div>
   );
 }

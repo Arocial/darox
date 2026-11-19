@@ -15,9 +15,13 @@ registerHooks({
   },
 });
 
-const { WebSocketChatTransport, WebSocketConnectionClosedError } = await import(
-  "../components/darox-ui/websocket-chat-transport.ts"
-);
+const {
+  acquireTransport,
+  releaseTransport,
+  SESSION_UNLOADED_CLOSE_CODE,
+  WebSocketChatTransport,
+  WebSocketConnectionClosedError,
+} = await import("../components/darox-ui/websocket-chat-transport.ts");
 
 test("explicit stop cancels a recovered turn while preserving final output and connection", async (t) => {
   const sockets = [];
@@ -685,4 +689,57 @@ test("snapshot and started input echoes preserve input kind and unrelated metada
     commands.map((command) => command.payload.message),
     messages,
   );
+});
+
+test("an unload close is terminal for that transport, including during initial connection", async (t) => {
+  const sockets = [];
+  class MockWebSocket {
+    static OPEN = 1;
+    static CLOSED = 3;
+    readyState = 0;
+    constructor() {
+      sockets.push(this);
+      queueMicrotask(() => {
+        if (sockets.length === 1) {
+          this.readyState = 3;
+          this.onclose({ code: SESSION_UNLOADED_CLOSE_CODE });
+        } else {
+          this.readyState = 1;
+          this.onopen();
+          this.onmessage({
+            data: JSON.stringify({ type: "state", history: [], busy: false }),
+          });
+        }
+      });
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.({ code: 1000 });
+    }
+  }
+  const originalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = MockWebSocket;
+  t.after(() => {
+    globalThis.WebSocket = originalWebSocket;
+  });
+  const url = "ws://test-unloaded";
+  const unloaded = acquireTransport(url);
+  const disconnects = [];
+  unloaded.onDisconnect((code) => disconnects.push(code));
+  await assert.rejects(unloaded.waitForState(), WebSocketConnectionClosedError);
+  assert.deepEqual(disconnects, [SESSION_UNLOADED_CLOSE_CODE]);
+  assert.equal(unloaded.unloaded, true);
+  unloaded.close();
+  await assert.rejects(unloaded.waitForState(), WebSocketConnectionClosedError);
+  assert.equal(sockets.length, 1);
+  releaseTransport(url);
+
+  const reopened = acquireTransport(url);
+  t.after(() => {
+    reopened.close();
+    releaseTransport(url);
+  });
+  assert.notEqual(reopened, unloaded);
+  assert.deepEqual((await reopened.waitForState()).history, []);
+  assert.equal(sockets.length, 2);
 });

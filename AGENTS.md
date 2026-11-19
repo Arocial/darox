@@ -42,7 +42,9 @@ Use `npx tsc --noEmit && npm run lint` instead or `npm run build:check` (isolate
   - Turn-completion notifications restore and focus the Electron window on click.
     The frontend only selects the source profile and session path if they are still
     available in the same worker execution. A click reads the target root directly
-    and requires an active root and exact nested path; it never starts workers.
+    and validates the exact nested path before selecting a profile. If the root
+    exists but is unloaded, the click calls the session `/start` endpoint, then
+    rechecks the worker execution before switching profiles. It never starts workers.
   - Backend connections and profile lifecycle operations live in the shared frontend.
   - On Linux/macOS Electron reuses the local Manager or spawns detached `arox-manager`
     from the user home directory; exiting never stops it. Windows uses remote Managers.
@@ -75,12 +77,16 @@ Use `npx tsc --noEmit && npm run lint` instead or `npm run build:check` (isolate
 - `GET /api/sessions` lists root-only summaries for navigation and recent
   sessions. Mounting a root tab reads its full tree with
   `GET /api/sessions/{rootId}` without starting a runtime, keeping any cached
-  tree visible during the read. Create and resume still return full trees.
+  tree visible during the read. Create and resume return full trees; resume calls
+  idempotent `POST /api/sessions/{rootId}/start` to load the session tree without
+  allocating a runtime. `loadAgents` reconciles root tabs with loaded roots.
   List refreshes preserve these trees, and live
   `cmd-session-tree` updates take precedence over in-flight tree reads.
 - Closing an active session hides it and switches tabs immediately. Its stop
-  request and subsequent session-list refresh run in the background; a failed
-  stop restores the session entry without overriding a newer selection.
+  request (`POST /api/sessions/{rootId}/stop`) unloads the whole tree. It and
+  the subsequent list refresh run in the background; a failed stop restores the
+  entry without overriding a newer selection, unless the unload was confirmed
+  by the socket.
 - Deleting connections and closing Darox never stop remote processes.
 
 ### Component Layers
@@ -117,9 +123,11 @@ The channel carries two types of data:
    - `cmd-command-completed`: Completes an accepted command with its status and optional output or error.
    - `cmd-session-tree`: Broadcasts the recursive session tree, dynamically updating the agent tabs.
 
-`SessionView.active` indicates an allocated runtime, not whether a session is
-closed. Map inactive nodes to `idle`: newly published task agents appear in the
-tree before activation, and their WebSockets and composers must remain usable.
+`SessionView.active` indicates a loaded/routable session handle, not an allocated
+runtime or a busy turn. Inactive child nodes can still appear in a loaded root
+tree and remain usable. WebSocket close code `4005` means the root tree is
+unloaded: the transport does not reconnect and the UI removes the tab and
+refreshes the root list without opening the session again.
 
 When a fresh WebSocket snapshot is applied after the old SDK stream settles,
 clear any remaining WebSocket-closed chat error, even if the session is idle.

@@ -58,7 +58,7 @@ const root = session(
 
 const rootUrl = "http://source:3145/api/profiles/coder/proxy/api/sessions/root";
 
-function setup(t, { profiles = [profile], tree = root, getTree } = {}) {
+function setup(t, { profiles = [profile], tree = root, getTree, start } = {}) {
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
     value: { setItem() {} },
@@ -67,8 +67,11 @@ function setup(t, { profiles = [profile], tree = root, getTree } = {}) {
   t.mock.method(globalThis, "fetch", async (url, options) => {
     calls.push([url, options.method, options.headers.get("Authorization")]);
     if (url === "http://source:3145/api/profiles")
-      return Response.json(profiles);
+      return Response.json(
+        typeof profiles === "function" ? profiles() : profiles,
+      );
     if (url === rootUrl) return getTree ? getTree() : Response.json(tree);
+    if (url === `${rootUrl}/start` && start) return start();
     throw new Error(`Unexpected request: ${url}`);
   });
   backend.setState({
@@ -106,7 +109,7 @@ test("stale or unavailable targets do not change profile or start workers", asyn
   for (const [options, expectedRequests] of [
     [{ profiles: [{ ...profile, status: "stopped" }] }, 1],
     [{ profiles: [{ ...profile, started_at: "different execution" }] }, 1],
-    [{ tree: { ...root, active: false } }, 2],
+    [{ tree: session(["root"], [session(["root", "child"])]) }, 2],
     [{ tree: session(["root"], [session(["root", "child"])], true) }, 2],
   ]) {
     await t.test(JSON.stringify(options), async (subtest) => {
@@ -118,6 +121,46 @@ test("stale or unavailable targets do not change profile or start workers", asyn
       assert.ok(calls.every(([, method]) => method === "GET"));
     });
   }
+});
+
+test("a notification explicitly loads an existing unloaded root before selecting its nested path", async (t) => {
+  const calls = setup(t, {
+    tree: { ...root, active: false },
+    start: () => {
+      assert.equal(backend.getState().activeBackendId, "other:coder");
+      return Response.json(root);
+    },
+  });
+  await focusNotificationSession(target);
+  assert.deepEqual(
+    calls.map(([url, method]) => [url, method]),
+    [
+      ["http://source:3145/api/profiles", "GET"],
+      [rootUrl, "GET"],
+      [`${rootUrl}/start`, "POST"],
+      ["http://source:3145/api/profiles", "GET"],
+    ],
+  );
+  assert.equal(backend.getState().activeBackendId, "source:coder");
+  assert.equal(
+    agents.getState().notificationSelection.sessionPath,
+    target.sessionPath,
+  );
+});
+
+test("a worker replacement during notification resume does not change profiles", async (t) => {
+  let source = profile;
+  setup(t, {
+    profiles: () => [source],
+    tree: { ...root, active: false },
+    start: () => {
+      source = { ...profile, started_at: "replacement" };
+      return Response.json(root);
+    },
+  });
+  await focusNotificationSession(target);
+  assert.equal(backend.getState().activeBackendId, "other:coder");
+  assert.equal(agents.getState().notificationSelection, null);
 });
 
 test("renderer subscribes before draining a click queued while it was loading", async (t) => {

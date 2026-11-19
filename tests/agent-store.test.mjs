@@ -302,3 +302,21 @@ test("selecting a newly discovered active root uses GET; resuming an inactive ro
   assert.equal(tab.treeLoaded, true);
   assert.equal(requests.length, 0);
 });
+
+test("an unloaded tree disappears immediately and only refreshes the root list", async (t) => {
+  const first = session("first");
+  const second = session("second");
+  const { requests, takeRequest } = await setup(t, [first, second]);
+  const stale = agents.getState().loadAgents();
+  const staleRequest = takeRequest("GET", sessionsUrl());
+  agents.getState().sessionUnloaded(first.id);
+  agents.getState().sessionUnloaded(first.id); // other node from the same tree
+  assert.deepEqual(tabIds(), [second.id]);
+  assert.equal(agents.getState().activeId, second.id);
+  takeRequest("GET", sessionsUrl()).resolve(Response.json([second]));
+  staleRequest.resolve(Response.json([first, second]));
+  await stale;
+  assert.deepEqual(tabIds(), [second.id]);
+  assert.deepEqual(agents.getState().sessions, [second]);
+  assert.deepEqual(requests, []);
+});

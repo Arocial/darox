@@ -92,6 +92,7 @@ type AgentTabsState = AgentWorkspace & {
   deleteSession: (id: string) => Promise<boolean>;
   loadSessions: () => Promise<void>;
   loadAgents: () => Promise<void>;
+  sessionUnloaded: (id: string) => void;
   openSession: (sessionId: string) => Promise<AgentTab | null>;
   hydrateTree: (rootId: string) => Promise<void>;
   updateAgent: (agent: AgentTab) => void;
@@ -115,9 +116,14 @@ function activeBackendRequestContext() {
   };
 }
 
-// A list requested before a successful stop may still report the session active.
+// Ignore in-flight list reads that predate an observed load/unload.
 const sessionListVersions = new Map<string | null, number>();
 const treeRequests = new WeakMap<AgentTab, Promise<void>>();
+
+function invalidateSessionLists(backendId: string | null) {
+  const version = sessionListVersions.get(backendId) ?? 0;
+  sessionListVersions.set(backendId, version + 1);
+}
 
 function sessionListRequestContext() {
   const { apiBase, activeBackendId, isCurrent } = activeBackendRequestContext();
@@ -140,12 +146,15 @@ function settleClose(workspace: AgentWorkspace, id: string, stopped: boolean) {
         (workspace.tabs.some((tab) => tab.id === id) ? id : null),
     };
   }
+  return { closingSessionIds, ...removeLoadedTab(workspace, id) };
+}
+
+function removeLoadedTab(workspace: AgentWorkspace, id: string) {
   const completionUnread = { ...workspace.completionUnread };
   const isBusy = { ...workspace.isBusy };
   delete completionUnread[id];
   delete isBusy[id];
   return {
-    closingSessionIds,
     tabs: workspace.tabs.filter((tab) => tab.id !== id),
     sessions: workspace.sessions.map((session) =>
       session.id === id ? { ...session, active: false } : session,
@@ -197,6 +206,7 @@ export const useAgentTabs = create<AgentTabsState>((set, get) => ({
       if (!canApplyLookup && !existingHasTarget) return state;
       const completionUnread = { ...state.completionUnread };
       delete completionUnread[tab.id];
+      invalidateSessionLists(useBackendStore.getState().activeBackendId);
       return {
         tabs: !existing
           ? [...state.tabs, tab]
@@ -256,7 +266,8 @@ export const useAgentTabs = create<AgentTabsState>((set, get) => ({
 
   createAgent: async (workspace: string) => {
     try {
-      const { apiBase, isCurrent } = activeBackendRequestContext();
+      const { apiBase, activeBackendId, isCurrent } =
+        activeBackendRequestContext();
       const res = await daroxFetch(`${apiBase}/api/sessions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -265,6 +276,7 @@ export const useAgentTabs = create<AgentTabsState>((set, get) => ({
       if (!res.ok) throw new Error("Failed to create agent");
       const tab = sessionToAgentTab(await res.json());
       if (!isCurrent()) return null;
+      invalidateSessionLists(activeBackendId);
       set((state) => ({
         tabs: [...state.tabs, tab],
         activeId: tab.id,
@@ -318,10 +330,7 @@ export const useAgentTabs = create<AgentTabsState>((set, get) => ({
         : undefined;
     // A worker restart discards its workspace and with it this request token.
     if (workspace?.closingSessionIds.get(id) !== request) return true;
-    if (stopped) {
-      const version = sessionListVersions.get(activeBackendId) ?? 0;
-      sessionListVersions.set(activeBackendId, version + 1);
-    }
+    if (stopped) invalidateSessionLists(activeBackendId);
     const update = settleClose(workspace, id, stopped);
     if (current) {
       set(update);
@@ -402,10 +411,38 @@ export const useAgentTabs = create<AgentTabsState>((set, get) => ({
     }
   },
 
+  sessionUnloaded: (id) => {
+    const state = get();
+    if (
+      !state.tabs.some((tab) => tab.id === id) &&
+      !state.sessions.some((session) => session.id === id && session.active)
+    )
+      return;
+
+    invalidateSessionLists(useBackendStore.getState().activeBackendId);
+    const update = removeLoadedTab(state, id);
+    // The close frame is authoritative even if a concurrent local POST /stop
+    // has not settled yet. Keep its request token, but don't restore the tab.
+    set({
+      ...update,
+      activeId:
+        state.activeId === id
+          ? (update.tabs.find((tab) => !state.closingSessionIds.has(tab.id))
+              ?.id ?? null)
+          : state.activeId,
+      notificationSelection:
+        state.notificationSelection?.rootId === id
+          ? null
+          : state.notificationSelection,
+    });
+    void get().loadAgents();
+  },
+
   openSession: async (sessionId: string) => {
     if (get().closingSessionIds.has(sessionId)) return null;
     try {
-      const { apiBase, isCurrent } = activeBackendRequestContext();
+      const { apiBase, activeBackendId, isCurrent } =
+        activeBackendRequestContext();
       const res = await daroxFetch(
         `${apiBase}/api/sessions/${sessionId}/start`,
         {
@@ -415,6 +452,7 @@ export const useAgentTabs = create<AgentTabsState>((set, get) => ({
       if (!res.ok) throw new Error("Failed to open session");
       const tab = sessionToAgentTab(await res.json());
       if (!isCurrent() || get().closingSessionIds.has(sessionId)) return null;
+      invalidateSessionLists(activeBackendId);
       set((state) => {
         const existing = state.tabs.find((item) => item.id === tab.id);
         return {

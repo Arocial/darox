@@ -67,6 +67,8 @@ type TimelineEntry =
   | AssistantSegment
   | { type: "user"; command: BackendCommand };
 
+export const SESSION_UNLOADED_CLOSE_CODE = 4005;
+
 export class WebSocketConnectionClosedError extends Error {
   constructor() {
     super("WebSocket connection closed");
@@ -104,6 +106,10 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
   private latestState: SessionState | null = null;
   private disconnectListeners = new Set<(code: number) => void>();
   public replaced = false;
+  private _unloaded = false;
+  public get unloaded(): boolean {
+    return this._unloaded;
+  }
   public get connected(): boolean {
     return this.ws?.readyState === WebSocket.OPEN;
   }
@@ -128,7 +134,8 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     }
     // An abandoned Chat can still be waiting for the prior socket to close.
     // Cancel just its attempt, without preventing another waiter from opening.
-    if (signal?.aborted) throw new WebSocketConnectionClosedError();
+    if (signal?.aborted || this.unloaded)
+      throw new WebSocketConnectionClosedError();
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       return;
     }
@@ -162,6 +169,7 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
         // onclose will follow — let it handle reject + cleanup
       };
       ws.onclose = (event) => {
+        this._unloaded = event.code === SESSION_UNLOADED_CLOSE_CODE;
         this.rejectOpening = null;
         if (this.connectionTimer) clearTimeout(this.connectionTimer);
         this.connectionTimer = null;
@@ -715,6 +723,12 @@ export function releaseTransport(url: string): void {
   if (!entry) return;
   entry.refs -= 1;
   if (entry.refs > 0) return;
+  // Keep this instance terminal, but a newly opened tab may use a new one.
+  if (entry.transport.unloaded) {
+    entry.transport.close();
+    transportCache.delete(url);
+    return;
+  }
   entry.closeTimer = setTimeout(() => {
     entry.transport.close();
     transportCache.delete(url);

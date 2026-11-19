@@ -24,56 +24,69 @@ export async function focusNotificationSession(
   const { managerId, profileId, startedAt, sessionPath } = target;
   const rootId = sessionPath.split("/", 1)[0];
   if (!rootId || rootId === "." || rootId === "..") return;
-  const manager = useBackendStore
-    .getState()
-    .managers.find((m) => m.id === managerId);
+  const initial = useBackendStore.getState();
+  const manager = initial.managers.find((m) => m.id === managerId);
   if (!manager) return;
 
-  try {
-    await refreshManager(managerId);
-    if (activation !== latestActivation) return;
-    const backend = useBackendStore.getState();
-    const connection = backend.connections[managerId];
+  const sourceId = profileKey(managerId, profileId);
+  const sourceWorkspace = () => {
+    const agents = useAgentTabs.getState();
+    return useBackendStore.getState().activeBackendId === sourceId
+      ? agents
+      : agents.backendWorkspaces[sourceId];
+  };
+  const canFocus = () => {
+    const current = useBackendStore.getState();
+    const connection = current.connections[managerId];
     const profile = connection?.profiles.find((p) => p.id === profileId);
-    if (
-      !backend.managers.includes(manager) ||
-      connection?.status !== "connected" ||
-      profile?.status !== "running" ||
-      (profile.started_at ?? null) !== startedAt
-    )
-      return;
-
-    const sourceId = profileKey(managerId, profileId);
-    const agentState = useAgentTabs.getState();
-    const source =
-      backend.activeBackendId === sourceId
-        ? agentState
-        : agentState.backendWorkspaces[sourceId];
-    const previousTab = source?.tabs.find((tab) => tab.id === rootId);
-    // Check that the target still exists before changing the visible profile.
-    const session = await managerRequest<SessionView>(
-      manager,
-      `/${encodeURIComponent(profileId)}/proxy/api/sessions/${encodeURIComponent(rootId)}`,
+    return (
+      activation === latestActivation &&
+      current.managers.includes(manager) &&
+      current.activeManagerId === initial.activeManagerId &&
+      current.activeProfile === initial.activeProfile &&
+      current.connectionRevision === initial.connectionRevision &&
+      connection?.status === "connected" &&
+      profile?.status === "running" &&
+      (profile.started_at ?? null) === startedAt &&
+      !sourceWorkspace()?.closingSessionIds.has(rootId)
     );
+  };
+  const path = `/${encodeURIComponent(profileId)}/proxy/api/sessions/${encodeURIComponent(rootId)}`;
+  const targetTab = (session: SessionView) => {
     if (
-      !session.active ||
       session.id !== rootId ||
       session.path.length !== 1 ||
       session.path[0] !== rootId
     )
-      return;
+      return null;
     const tab = sessionToAgentTab(session);
-    if (!containsSession(tab, sessionPath)) return;
+    return containsSession(tab, sessionPath) ? tab : null;
+  };
+
+  try {
+    await refreshManager(managerId);
+    if (!canFocus()) return;
+    const previousTab = sourceWorkspace()?.tabs.find(
+      (tab) => tab.id === rootId,
+    );
+    // Validate the exact target before loading anything or changing profiles.
+    const session = await managerRequest<SessionView>(manager, path);
+    let tab = targetTab(session);
+    if (!tab || !canFocus()) return;
+    if (!session.active) {
+      const loaded = await managerRequest<SessionView>(
+        manager,
+        `${path}/start`,
+        "POST",
+      );
+      tab = targetTab(loaded);
+      if (!loaded.active || !tab || !canFocus()) return;
+      // The source may not be monitored while another Manager is selected.
+      await refreshManager(managerId);
+      if (!canFocus()) return;
+    }
     const current = useBackendStore.getState();
-    if (
-      activation !== latestActivation ||
-      !current.managers.includes(manager) ||
-      current.activeManagerId !== backend.activeManagerId ||
-      current.activeProfile !== backend.activeProfile ||
-      current.connectionRevision !== backend.connectionRevision ||
-      !current.selectRunningProfile(managerId, profileId, startedAt)
-    )
-      return;
+    if (!current.selectRunningProfile(managerId, profileId, startedAt)) return;
 
     const revisionChanged =
       useBackendStore.getState().connectionRevision !==

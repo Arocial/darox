@@ -31,6 +31,7 @@ import {
   releaseTransport,
   httpBaseToWsUrl,
   WebSocketConnectionClosedError,
+  SESSION_UNLOADED_CLOSE_CODE,
   type BackendCommand,
   type SessionState,
   type WebSocketChatTransport,
@@ -648,6 +649,17 @@ function AgentChatConnection({
 
   useEffect(() => {
     const transport = acquireTransport(url);
+    const { activeBackendId, connectionRevision } = useBackendStore.getState();
+    const offDisconnect = transport.onDisconnect((code) => {
+      const current = useBackendStore.getState();
+      if (
+        code === SESSION_UNLOADED_CLOSE_CODE &&
+        current.activeBackendId === activeBackendId &&
+        current.connectionRevision === connectionRevision
+      ) {
+        useAgentTabs.getState().sessionUnloaded(agentId);
+      }
+    });
     const stop = startChatConnection(
       transport,
       (initialState) => setConnection({ transport, initialState }),
@@ -662,6 +674,7 @@ function AgentChatConnection({
       },
     );
     return () => {
+      offDisconnect();
       stop();
       releaseTransport(url);
       useAgentTabs.getState().setBusy(agentId, agentName, false);

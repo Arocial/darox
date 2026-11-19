@@ -367,8 +367,8 @@ export const AgentTabBar = () => {
     () => new Map(sessions.map((session) => [session.id, session])),
     [sessions],
   );
-  // A running session can be discovered after the initial tab load (for example,
-  // when another client starts it). Give it the same actions as an opened tab.
+  // A loaded session can be discovered after the initial tab load (for example,
+  // when another client opens it). Give it the same actions as an opened tab.
   const activeTabs = useMemo(
     () => [
       ...tabs.filter((tab) => !closingSessionIds.has(tab.id)),
