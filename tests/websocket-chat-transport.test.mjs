@@ -473,6 +473,38 @@ test("completed output and user boundaries survive delayed readers in wire order
   assert.equal(transport.hasTimelineEntries, false);
 });
 
+test("an active reader flushes before a later input and buffered reply are replayed", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t);
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  const first = emitUser(socket, "first input");
+  assert.deepEqual(transport.takeUserBoundary().payload.message, first);
+  chat.messages = [first];
+  const reading = chat.resumeStream();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(chat.status, "submitted");
+
+  // Deliver the remainder in one burst, without letting the first reader settle.
+  emitText(socket, "a", "first answer");
+  const second = emitUser(socket, "second input");
+  emitText(socket, "b", "second answer");
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  await reading;
+  assert.deepEqual(
+    chat.messages.map((message) => message.parts[0].text),
+    ["first input", "first answer"],
+  );
+  assert.equal(await transport.reconnectToStream({ chatId: "early" }), null);
+  assert.deepEqual(transport.takeUserBoundary().payload.message, second);
+  chat.messages = [...chat.messages, second];
+  await chat.resumeStream();
+  assert.equal(chat.error, undefined);
+  assert.deepEqual(
+    chat.messages.map((message) => message.parts[0].text),
+    ["first input", "first answer", "second input", "second answer"],
+  );
+  assert.equal(transport.hasTimelineEntries, false);
+});
+
 test("an SDK edit or reload keeps reading after its own user echo", async (t) => {
   const { transport, socket, chat } = await openTimeline(t);
   const reading = chat.sendMessage({ text: "edited question" });
