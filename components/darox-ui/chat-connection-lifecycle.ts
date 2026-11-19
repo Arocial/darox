@@ -1,4 +1,7 @@
-import type { SessionState } from "./websocket-chat-transport";
+import {
+  type SessionState,
+  WebSocketConnectionClosedError,
+} from "@/components/darox-ui/websocket-chat-transport";
 
 type SnapshotTransport = {
   onState: (listener: (state: SessionState) => void) => () => void;
@@ -7,7 +10,10 @@ type SnapshotTransport = {
 
 // This tracker belongs to one Chat, not one effect setup. StrictMode can
 // replay an effect without replacing the Chat or its messages.
-export function createChatSnapshotTracker(initialState: SessionState | null) {
+export function createChatSnapshotTracker(
+  initialState: SessionState | null,
+  chat: { readonly error: Error | undefined; clearError: () => void },
+) {
   const started = new WeakSet<SessionState>();
   const applied = new WeakSet<SessionState>();
 
@@ -49,7 +55,13 @@ export function createChatSnapshotTracker(initialState: SessionState | null) {
         applied.add(state);
         // Check the raw snapshot, not the normalized history array that was
         // passed to Chat (duplicate ID repair can allocate a new array).
-        if (state !== initialState) replaceHistory(state);
+        if (state !== initialState) {
+          replaceHistory(state);
+          // The old SDK drain can report its disconnect after the new socket opens.
+          if (chat.error instanceof WebSocketConnectionClosedError) {
+            chat.clearError();
+          }
+        }
         setReady(true);
       };
       const drain = currentDrain();

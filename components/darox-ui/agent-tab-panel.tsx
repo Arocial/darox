@@ -1,6 +1,6 @@
 "use client";
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { useChat } from "@ai-sdk/react";
+import { Chat, useChat } from "@ai-sdk/react";
 import { toast } from "sonner";
 import { useAISDKRuntime } from "@assistant-ui/react-ai-sdk";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
@@ -182,17 +182,17 @@ function AgentChat({
   visible: boolean;
 }) {
   const apiBase = useBackendStore((s) => s.apiBase);
-  const initialMessages = useMemo(
-    () => (initialState ? ensureUniqueMessageIds(initialState.history) : []),
-    [initialState],
+  const [sdkChat] = useState(
+    () =>
+      new Chat({
+        id: `${agentId}:${agentName}`,
+        transport,
+        messages: initialState
+          ? ensureUniqueMessageIds(initialState.history)
+          : [],
+      }),
   );
-
-  const chat = useChat({
-    id: `${agentId}:${agentName}`,
-    transport,
-    messages: initialMessages,
-    experimental_throttle: 150,
-  });
+  const chat = useChat({ chat: sdkChat, experimental_throttle: 150 });
   const latestUserMessageId = chat.messages.findLast(
     (message) => message.role === "user",
   )?.id;
@@ -208,7 +208,7 @@ function AgentChat({
   const timelineReadyRef = useRef(false);
   const seenClientMessageIdsRef = useRef(new Set<string>());
   const [subscribeToSnapshots] = useState(() =>
-    createChatSnapshotTracker(initialState),
+    createChatSnapshotTracker(initialState, sdkChat),
   );
   const [pendingUserMessages, setPendingUserMessages] = useState<
     PendingUserMessage[]

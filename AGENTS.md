@@ -121,6 +121,10 @@ The channel carries two types of data:
 closed. Map inactive nodes to `idle`: newly published task agents appear in the
 tree before activation, and their WebSockets and composers must remain usable.
 
+When a fresh WebSocket snapshot is applied after the old SDK stream settles,
+clear any remaining WebSocket-closed chat error, even if the session is idle.
+Other chat errors are preserved.
+
 The selected model is cached per session-node transport. Successful model-change
 commands update that cache and notify model subscribers without replaying chat
 history; remounted selectors restore the cached model until a newer server snapshot.

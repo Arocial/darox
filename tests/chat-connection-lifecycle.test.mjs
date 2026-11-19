@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import {
-  createChatSnapshotTracker,
-  startChatConnection,
-} from "../components/darox-ui/chat-connection-lifecycle.ts";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -18,9 +14,13 @@ registerHooks({
   },
 });
 
-const { acquireTransport, releaseTransport } = await import(
-  "../components/darox-ui/websocket-chat-transport.ts"
+const { createChatSnapshotTracker, startChatConnection } = await import(
+  "../components/darox-ui/chat-connection-lifecycle.ts"
 );
+const { acquireTransport, releaseTransport, WebSocketConnectionClosedError } =
+  await import("../components/darox-ui/websocket-chat-transport.ts");
+
+const chatWithoutError = { error: undefined, clearError: assert.fail };
 
 function mockSnapshotTransport() {
   let snapshot;
@@ -51,7 +51,7 @@ test("effect replay preserves live messages after normalized initial history", (
   const transport = mockSnapshotTransport();
   const initialState = { history: [{ id: "duplicate" }, { id: "duplicate" }] };
   transport.receive(initialState);
-  const subscribe = createChatSnapshotTracker(initialState);
+  const subscribe = createChatSnapshotTracker(initialState, chatWithoutError);
   let prepared = 0;
   let ready = false;
   // AgentChat can start with a different history array after repairing IDs.
@@ -84,7 +84,7 @@ test("effect replay preserves live messages after normalized initial history", (
 
 test("recovery waits for the old drain and only applies the latest snapshot", async () => {
   const transport = mockSnapshotTransport();
-  const subscribe = createChatSnapshotTracker(null);
+  const subscribe = createChatSnapshotTracker(null, chatWithoutError);
   let finish;
   const oldDrain = new Promise((resolve) => {
     finish = resolve;
@@ -111,6 +111,51 @@ test("recovery waits for the old drain and only applies the latest snapshot", as
   await oldDrain;
   assert.deepEqual(applied, [latest]);
   assert.equal(ready, true);
+  cleanup();
+});
+
+test("an idle recovery clears only the old WebSocket error after the drain", async () => {
+  const transport = mockSnapshotTransport();
+  const initial = { history: [], busy: false };
+  transport.receive(initial);
+  let finishDrain;
+  let drain = null;
+  const chat = {
+    error: undefined,
+    clearError() {
+      this.error = undefined;
+    },
+  };
+  const subscribe = createChatSnapshotTracker(initial, chat);
+  let ready = false;
+  const cleanup = subscribe(transport, {
+    prepare() {},
+    currentDrain: () => drain,
+    replaceHistory() {},
+    setReady: (value) => {
+      ready = value;
+    },
+  });
+
+  drain = new Promise((resolve) => {
+    finishDrain = resolve;
+  });
+  transport.disconnect();
+  transport.receive({ history: [], busy: false });
+  assert.equal(ready, false);
+
+  chat.error = new WebSocketConnectionClosedError();
+  finishDrain();
+  await drain;
+  assert.equal(ready, true);
+  assert.equal(chat.error, undefined);
+
+  drain = null;
+  const unrelatedError = new Error("Model failed");
+  chat.error = unrelatedError;
+  transport.disconnect();
+  transport.receive({ history: [], busy: false });
+  assert.equal(chat.error, unrelatedError);
   cleanup();
 });
 
