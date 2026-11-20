@@ -188,13 +188,17 @@ const defaultComponents = memoizeMarkdownComponents({
     />
   ),
   table: ({ className, ...props }) => (
-    <table
-      className={cn(
-        "aui-md-table my-3 w-full border-separate border-spacing-0 overflow-y-auto",
-        className,
-      )}
-      {...props}
-    />
+    <div
+      role="region"
+      aria-label="Markdown table"
+      tabIndex={0}
+      className="my-3 max-w-full overflow-x-auto focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      <table
+        className={cn("aui-md-table w-full border-separate border-spacing-0", className)}
+        {...props}
+      />
+    </div>
   ),
   th: ({ className, ...props }) => (
     <th

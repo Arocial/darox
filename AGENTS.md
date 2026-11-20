@@ -15,7 +15,7 @@ npm test              # Regression tests (Node 22.18+)
 npm run build:check   # Verification build into .next-check — safe to run while `npm run web:dev` is live
 npm run lint          # Biome check with fixes
 npm run electron:dev  # Run Next dev + local Manager + Electron shell together
-npm run electron:dir  # Static export + unpacked binary directory (fast, no compression)
+npm run electron:fast-build # Static export + unpacked binary directory (fast, no compression)
 npm run electron:fast-run # Launch unpacked binary
 npm run electron:build # Static export + electron-builder package
 ```
@@ -100,8 +100,9 @@ lives in `components/darox-ui/markdown-plugins.ts`: GFM plus `remark-math` and
 `rehype-katex` support `$...$` inline math and multiline `$$` blocks. Its
 `preprocessMath` also supports `\(...\)` inline and `\[...\]` display math,
 while preserving code, HTML, and existing dollar-delimited math. KaTeX CSS
-and fonts are bundled locally; display math scrolls horizontally. The npm KaTeX
-override keeps parser/rendering dependencies on the same version as its CSS.
+and fonts are bundled locally; display math and wide tables scroll horizontally
+within the message. The npm KaTeX override keeps parser/rendering dependencies
+on the same version as its CSS.
 
 ### Messaging Architecture
 
