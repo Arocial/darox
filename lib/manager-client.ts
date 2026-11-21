@@ -20,6 +20,7 @@ export interface ManagerConfig {
   url: string;
   token: string;
   rememberToken: boolean;
+  cookieAuth?: boolean;
 }
 
 export class ManagerHttpError extends Error {
@@ -31,12 +32,53 @@ export class ManagerHttpError extends Error {
   }
 }
 
+export function isLoopbackHost(hostname: string): boolean {
+  return /^(localhost\.?|127(?:\.\d{1,3}){3}|\[::1\])$/i.test(hostname);
+}
+
+export function isRemoteHttpManager(url: string): boolean {
+  const parsed = new URL(url);
+  return parsed.protocol === "http:" && !isLoopbackHost(parsed.hostname);
+}
+
+export async function browserAuthRequest(
+  action: "login" | "logout",
+  token?: string,
+): Promise<void> {
+  if (window.location.protocol !== "https:") {
+    throw new Error("Browser sign-in requires HTTPS.");
+  }
+  const response = await fetch(`/auth/${action}`, {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+    ...(action === "login" && {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    }),
+  });
+  if (response.status !== 204) {
+    throw new ManagerHttpError(
+      response.status,
+      action === "login" && response.status === 401
+        ? "Incorrect deployment key."
+        : action === "login" && response.status === 429
+          ? "Too many sign-in attempts. Wait a minute before trying again."
+          : `Unable to ${action === "login" ? "sign in" : "sign out"} (${response.status}).`,
+    );
+  }
+}
+
 export function normalizeManagerUrl(value: string): string {
-  const url = new URL(
-    /^https?:\/\//i.test(value.trim())
-      ? value.trim()
-      : `http://${value.trim()}`,
-  );
+  const input = value.trim();
+  const explicit = /^https?:\/\//i.test(input);
+  const url = new URL(explicit ? input : `https://${input}`);
+  if (!explicit && isLoopbackHost(url.hostname)) {
+    // Reparse to preserve an explicitly written port such as 443.
+    return normalizeManagerUrl(`http://${input}`);
+  }
   if (
     !["http:", "https:"].includes(url.protocol) ||
     url.username ||
@@ -68,6 +110,7 @@ export async function managerRequest<T>(
   const response = await fetch(`${manager.url}/api/profiles${path}`, {
     method,
     headers,
+    credentials: manager.cookieAuth ? "same-origin" : "omit",
     cache: "no-store",
     signal: AbortSignal.timeout(5000),
   });
@@ -79,7 +122,9 @@ export async function managerRequest<T>(
     throw new ManagerHttpError(
       response.status,
       response.status === 401
-        ? "Manager authentication failed. Check the API token."
+        ? manager.cookieAuth
+          ? "Sign in with the deployment key."
+          : "Manager authentication failed. Check the API token."
         : response.status === 409
           ? "Another profile operation is in progress. Wait for it to finish."
           : `Manager request failed (${response.status})${typeof detail === "string" && detail ? `: ${detail}` : "."}`,

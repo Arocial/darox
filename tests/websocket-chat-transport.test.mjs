@@ -308,12 +308,76 @@ test("session URLs use full node paths through the Manager proxy", async (t) => 
       `/api/profiles/coder/proxy/api/sessions/${sessionPath}/ws`,
     );
     assert.equal(ws.searchParams.get("stream_mode"), "full");
-    assert.equal(ws.searchParams.get("token"), "test token");
+    assert.equal(ws.searchParams.has("token"), false);
+    assert.equal(ws.searchParams.has("ticket"), false);
     assert.equal(
       sessionApiUrl(base, sessionPath, "suggestions"),
       `${base}/api/sessions/${sessionPath}/suggestions`,
     );
   }
+});
+
+test("Bearer WS opens use a fresh path-bound ticket; concurrent waiters share one attempt", async (t) => {
+  const requests = [];
+  const sockets = [];
+  const pathname = "/api/profiles/coder/proxy/api/sessions/root/child/ws";
+  const url = `wss://manager.test${pathname}?stream_mode=full`;
+  t.mock.method(globalThis, "fetch", async (input, options) => {
+    requests.push({ input, options });
+    return Response.json({ ticket: `ticket-${requests.length}` });
+  });
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    static CLOSED = 3;
+    readyState = 1;
+    constructor(url) {
+      this.url = new URL(url);
+      sockets.push(this);
+      queueMicrotask(() => {
+        this.onopen?.();
+        this.onmessage?.({
+          data: JSON.stringify({
+            type: "state",
+            history: [],
+            model: null,
+            busy: false,
+          }),
+        });
+      });
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.({ code: 1006 });
+    }
+  };
+  t.after(() => {
+    globalThis.WebSocket = original;
+  });
+  const transport = new WebSocketChatTransport({
+    url,
+    token: "deployment-key",
+  });
+  await Promise.all([transport.waitForState(), transport.waitForState()]);
+  assert.equal(requests.length, 1);
+  sockets[0].close();
+  await transport.waitForState();
+  assert.equal(requests.length, 2);
+  for (const { input, options } of requests) {
+    assert.equal(input.href, "https://manager.test/auth/ws-ticket");
+    assert.equal(options.method, "POST");
+    assert.equal(options.headers.Authorization, "Bearer deployment-key");
+    assert.equal(options.credentials, "omit");
+    assert.deepEqual(JSON.parse(options.body), { path: pathname });
+  }
+  assert.deepEqual(
+    sockets.map(({ url }) => Object.fromEntries(url.searchParams)),
+    [
+      { stream_mode: "full", ticket: "ticket-1" },
+      { stream_mode: "full", ticket: "ticket-2" },
+    ],
+  );
+  transport.close();
 });
 
 async function openTimeline(t) {

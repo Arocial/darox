@@ -6,6 +6,7 @@ import {
   type ManagerConfig,
   useBackendStore,
 } from "@/components/darox-ui/backend-store";
+import { isRemoteHttpManager, normalizeManagerUrl } from "@/lib/manager-client";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,16 +19,12 @@ import {
 function ManagerForm({
   manager,
   onConnected,
-  useCurrentOrigin = false,
 }: {
   manager?: ManagerConfig;
-  useCurrentOrigin?: boolean;
   onConnected?: () => void;
 }) {
   const saveManager = useBackendStore((state) => state.saveManager);
-  const [name, setName] = useState(
-    manager?.name || (useCurrentOrigin ? "default" : ""),
-  );
+  const [name, setName] = useState(manager?.name || "");
   const [url, setUrl] = useState(manager?.url || "");
   const [token, setToken] = useState(manager?.token || "");
   const [rememberToken, setRememberToken] = useState(
@@ -36,18 +33,23 @@ function ManagerForm({
   const [showToken, setShowToken] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const insecure = (() => {
+    try {
+      return (
+        Boolean(url.trim()) && isRemoteHttpManager(normalizeManagerUrl(url))
+      );
+    } catch {
+      return false;
+    }
+  })();
 
   useEffect(() => {
-    setName(manager?.name || (useCurrentOrigin ? "default" : ""));
-    const origin = window.location.origin;
-    setUrl(
-      manager?.url ||
-        (useCurrentOrigin && /^https?:\/\//.test(origin) ? origin : ""),
-    );
+    setName(manager?.name || "");
+    setUrl(manager?.url || "");
     setToken(manager?.token || "");
     setRememberToken(manager?.rememberToken || false);
     setError("");
-  }, [manager, useCurrentOrigin]);
+  }, [manager]);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -85,7 +87,7 @@ function ManagerForm({
         <input
           value={url}
           onChange={(event) => setUrl(event.target.value)}
-          placeholder="http://127.0.0.1:3145"
+          placeholder="https://manager.example:3143"
           autoCapitalize="none"
           autoCorrect="off"
           inputMode="url"
@@ -127,7 +129,17 @@ function ManagerForm({
         />
         Remember token on this device
       </label>
-      {error && <p className="text-destructive text-sm">{error}</p>}
+      {insecure && (
+        <p role="alert" className="text-destructive text-sm">
+          Insecure HTTP compatibility: API tokens and conversations are sent
+          unencrypted. Use HTTPS except for temporary, trusted-network access.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-destructive text-sm">
+          {error}
+        </p>
+      )}
       <DialogFooter>
         <Button type="submit" disabled={!url.trim() || submitting}>
           {submitting
@@ -169,7 +181,60 @@ export function ManagerDialog({
   );
 }
 
+export function BrowserSignIn() {
+  const signIn = useBackendStore((state) => state.signInBrowser);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <div className="flex h-full items-center justify-center p-4">
+      <form
+        method="post"
+        className="flex w-full max-w-md flex-col gap-4 rounded-lg border bg-card p-6 shadow-sm"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const key = new FormData(form).get("deployment-key");
+          form.reset();
+          if (typeof key !== "string" || !key) return;
+          setPending(true);
+          setError("");
+          try {
+            await signIn(key);
+          } catch (error) {
+            setError(
+              error instanceof Error ? error.message : "Unable to sign in.",
+            );
+          } finally {
+            setPending(false);
+          }
+        }}
+      >
+        <h1 className="font-semibold text-xl">Sign in to Darox</h1>
+        <label className="flex flex-col gap-1.5 text-sm">
+          Deployment key
+          <input
+            type="password"
+            name="deployment-key"
+            autoComplete="off"
+            required
+            className="h-10 rounded-md border border-input bg-background px-3"
+          />
+        </label>
+        {error && (
+          <p role="alert" className="text-destructive text-sm">
+            {error}
+          </p>
+        )}
+        <Button disabled={pending}>
+          {pending ? "Signing in…" : "Sign in"}
+        </Button>
+      </form>
+    </div>
+  );
+}
+
 export function ManagerConnectionPrompt() {
+  const insecureBrowser = !window.darox && window.location.protocol === "http:";
   return (
     <div className="flex h-full items-center justify-center overflow-y-auto bg-background p-4 text-foreground">
       <div className="w-full max-w-md rounded-lg border bg-card p-6 shadow-sm">
@@ -177,7 +242,14 @@ export function ManagerConnectionPrompt() {
         <p className="mb-5 text-muted-foreground text-sm">
           Add a Manager connection to view and manage its profiles.
         </p>
-        <ManagerForm useCurrentOrigin />
+        {insecureBrowser && (
+          <p className="mb-5 text-muted-foreground text-sm">
+            Browser sign-in requires HTTPS. Open the configured HTTPS address
+            (usually port 3143), or explicitly add an HTTP Manager for temporary
+            compatibility or local development.
+          </p>
+        )}
+        <ManagerForm />
       </div>
     </div>
   );

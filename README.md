@@ -89,7 +89,11 @@ smoke tests; instances sharing a user-data directory are single-instance.
 ## Connections and profiles
 
 Open Darox and add a named Manager connection, such as `http://127.0.0.1:3145`.
-If Manager was started with `AROX_API_TOKEN`, enter the same token in Darox.
+For a manual Manager connection, enter the Manager’s `AROX_API_TOKEN` if configured.
+Darox uses HTTPS for a remote URL without a scheme and HTTP for a loopback URL
+without one. An explicit `http://` remote URL is accepted for temporary compatibility
+and shown as insecure. Bearer-authenticated chat sockets obtain a fresh, single-use
+ticket on every connection attempt rather than putting the API token in the URL.
 You can add, edit, or delete multiple connections in the Backend menu. Each
 connection lists its profiles with their current state and any operation error.
 
@@ -146,19 +150,29 @@ LAN IP (for example via a hosts entry or an existing local name-resolution setup
 the script does not configure DNS or advertise mDNS. Ensure port 3143 is not
 already occupied by a profile or another service.
 
-It forwards `/api/*` unchanged to the Manager selected by `--manager` (default
+It forwards `/api/*` and `/auth/*` unchanged to the Manager selected by `--manager` (default
 `127.0.0.1:3145`), including WebSockets, and serves other requests directly from
 the static `out/` directory. Set `DAROX_WEB_ROOT` to use another static export
 directory. `DAROX_MANAGER_UPSTREAM` sets the default Manager upstream when
-`--manager` is omitted. The script does not start Manager; Ctrl+C stops Caddy.
+`--manager` is omitted. The bundled Caddy configuration removes `ticket` and
+`token` query parameters from request URIs in runtime logs. The script does not
+start Manager; Ctrl+C stops Caddy.
 Rebuild the static export after frontend changes. Run the default build separately
 from a running Next dev server.
 
-Open any configured HTTPS URL, then add that **same HTTPS origin** as the Manager
-URL in Darox and enter the Manager token. Do not use the
-phone's `127.0.0.1` or an HTTP Manager URL. This proxy exposes Manager APIs to
-clients that can reach its port, so keep token authentication enabled and restrict
-network access appropriately.
+Open any configured HTTPS URL. The web app connects to that origin by default.
+When prompted, enter the deployment key (`AROX_API_TOKEN`). The Manager sets a
+Secure, HttpOnly browser session cookie; Darox does not store the deployment key.
+Use **Sign out** in the Backend menu to end the browser session. Desktop and
+manually added Managers still use Bearer authentication.
+
+Port `3140` remains a full HTTP entry point with no HTTPS redirect, but browser
+cookie sign-in is unavailable there. To use it temporarily, explicitly add
+`http://<host>:3140` as a Manager URL and enter its API token. HTTP exposes tokens
+and chats in plaintext; use it only for temporary compatibility on trusted
+networks. For local development, a manually configured loopback HTTP Manager
+still works. Keep token authentication enabled for deployments and restrict
+network access.
 
 Install and trust this Caddy instance's root CA on every client device before
 using browser installation. Bypassing a certificate warning is not sufficient.
@@ -166,8 +180,7 @@ Run `caddy environ` as the same user running the script to locate `caddy.AppData
 the public certificate is `<caddy.AppDataDir>/pki/authorities/local/root.crt` after
 the first start. Copy only `root.crt` to client devices, never the private key.
 On iOS, also enable full trust for the installed root in Certificate Trust Settings.
-The server does not listen on port 80. HTTP traffic, including the Manager token,
-is unencrypted; use HTTPS when that matters.
+The server does not listen on port 80.
 
 ## Verification and packaging
 

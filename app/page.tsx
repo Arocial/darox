@@ -5,7 +5,10 @@ import { useAgentTabs } from "@/components/darox-ui/agent-store";
 import { AgentNavigation } from "@/components/darox-ui/agent-navigation";
 import { AgentTabPanel } from "@/components/darox-ui/agent-tab-panel";
 import { useBackendStore } from "@/components/darox-ui/backend-store";
-import { ManagerConnectionPrompt } from "@/components/darox-ui/manager-connections";
+import {
+  BrowserSignIn,
+  ManagerConnectionPrompt,
+} from "@/components/darox-ui/manager-connections";
 import { monitorManager } from "@/lib/manager-monitor";
 import { listenForTurnNotificationClicks } from "@/lib/turn-notifications";
 import { WindowTitleUpdater } from "@/components/darox-ui/window-title-updater";
@@ -72,6 +75,7 @@ export default function Chat() {
     (item) => item.id === activeProfile,
   );
   const backendError = connection?.error || profile?.last_error;
+  const signInRequired = connection?.authRequired;
 
   if (loading && backendStatus === "connected") {
     return (
@@ -104,7 +108,8 @@ export default function Chat() {
               </div>
             );
           })}
-        {backendStatus !== "connected" && backendError && (
+        {signInRequired && <BrowserSignIn />}
+        {backendStatus !== "connected" && backendError && !signInRequired && (
           <div className="flex h-full items-center justify-center p-6">
             <div className="w-full max-w-2xl rounded-lg border border-destructive/40 bg-card p-5 shadow-sm">
               <h1 className="font-semibold text-destructive">

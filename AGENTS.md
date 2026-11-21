@@ -61,8 +61,11 @@ Use `npx tsc --noEmit && npm run lint` instead or `npm run build:check` (isolate
 - Default Manager URL: `http://127.0.0.1:3145`.
 - Manager owns profile processes; `manager.toml` in Arox's platform configuration
   directory defines profile ports and autostart settings.
-- `AROX_API_TOKEN` configures Manager authentication; users enter the same token
-  when adding the connection in Darox.
+- `AROX_API_TOKEN` configures Manager authentication. HTTPS browser deployments
+  default to same-origin session cookies; a 401 prompts for the deployment key,
+  submitted only to `/auth/login` and not retained by JS. `/auth/logout` signs out.
+  The Caddy HTTP 3140 entry point remains available for explicit Bearer compatibility,
+  but does not support cookie sign-in. Manual Manager URLs default to HTTPS except loopback.
 - The frontend fetches `/api/profiles` on initial load and explicit profile-related
   interactions, and checks the selected Manager every 3 seconds while visible and
   online (also on foreground/online events and before WebSocket recovery).
@@ -72,8 +75,10 @@ Use `npx tsc --noEmit && npm run lint` instead or `npm run build:check` (isolate
   APIs return HTTP 202 to acknowledge an operation; poll for completion and handle HTTP 409.
 - Chat API bases are `<manager-url>/api/profiles/<profile>/proxy`. Node WebSocket and suggestions URLs use `/api/sessions/{session_path}/...`,
   where `session_path` is the full slash-separated `SessionView.path` (including
-  every ancestor for nested subagents). HTTP Bearer
-  authentication and WebSocket token queries use the active Manager's token.
+  every ancestor for nested subagents). Desktop and manual Managers use HTTP Bearer
+  authentication; each new authenticated WebSocket obtains a one-use `/auth/ws-ticket`
+  with its full URL pathname, and only the returned ticket goes in the query. Cookie
+  WebSockets authenticate directly with the browser session cookie.
 - `GET /api/sessions` lists root-only summaries for navigation and recent
   sessions. Mounting a root tab reads its full tree with
   `GET /api/sessions/{rootId}` without starting a runtime, keeping any cached

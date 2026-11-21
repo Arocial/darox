@@ -1,4 +1,6 @@
 import type { ChatTransport, UIMessage, UIMessageChunk } from "ai";
+import { ticketedWsUrl } from "@/lib/api";
+import { getBackendAuthToken } from "@/lib/backend-auth";
 import { createUuid } from "@/lib/id";
 
 type WsServerFrame =
@@ -80,8 +82,10 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
   implements ChatTransport<UI_MESSAGE>
 {
   private url: string;
+  private readonly token?: string;
   private ws: WebSocket | null = null;
   private openPromise: Promise<void> | null = null;
+  private ticketRequest: AbortController | null = null;
   private closingPromise: Promise<void> | null = null;
   private connectionTimer: ReturnType<typeof setTimeout> | null = null;
   private rejectOpening: ((error: Error) => void) | null = null;
@@ -124,8 +128,9 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     reject: (error: Error) => void;
   }> = [];
 
-  constructor(options: { url: string }) {
+  constructor(options: { url: string; token?: string }) {
     this.url = options.url;
+    this.token = options.token;
   }
 
   private async ensureOpen(signal?: AbortSignal): Promise<void> {
@@ -143,55 +148,76 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
 
     this.openPromise = new Promise<void>((resolve, reject) => {
       this.rejectOpening = reject;
-      let ws: WebSocket;
-      try {
-        ws = new WebSocket(this.url);
-      } catch (err) {
+      const onError = (error: unknown) => {
+        if (this.rejectOpening !== reject) return;
+        this.ticketRequest = null;
         this.rejectOpening = null;
         this.openPromise = null;
-        reject(err);
-        return;
-      }
-      this.latestState = null;
-      this.replaced = false;
-      this.ws = ws;
-      this.connectionTimer = setTimeout(() => {
-        reject(new Error("WebSocket connection timed out"));
-        ws.close();
-      }, 10000);
-      ws.onopen = () => {
-        this.rejectOpening = null;
-        if (this.connectionTimer) clearTimeout(this.connectionTimer);
-        this.connectionTimer = null;
-        resolve();
+        reject(error);
       };
-      ws.onerror = () => {
-        // onclose will follow — let it handle reject + cleanup
-      };
-      ws.onclose = (event) => {
-        this._unloaded = event.code === SESSION_UNLOADED_CLOSE_CODE;
-        this.rejectOpening = null;
-        if (this.connectionTimer) clearTimeout(this.connectionTimer);
-        this.connectionTimer = null;
-        const wasOpening = this.openPromise;
-        this.ws = null;
-        this.openPromise = null;
-        const error = new WebSocketConnectionClosedError();
-        if (wasOpening) reject(error);
-        for (const waiter of this.stateWaiters.splice(0)) waiter.reject(error);
-        this.commandCompletions.forEach((completion) => {
-          completion.reject(error);
-        });
-        this.commandCompletions.clear();
+      const connect = (url: string) => {
+        if (this.rejectOpening !== reject) return;
+        this.ticketRequest = null;
+        let ws: WebSocket;
+        try {
+          ws = new WebSocket(url);
+        } catch (error) {
+          // Defer cleanup until the promise has been assigned.
+          queueMicrotask(() => onError(error));
+          return;
+        }
         this.latestState = null;
-        this.pendingCommands = [];
-        this.resetTimeline(error);
-        this.replaced = event.code === 4000;
-        this.disconnectListeners.forEach((listener) => {
-          listener(event.code);
-        });
+        this.replaced = false;
+        this.ws = ws;
+        this.connectionTimer = setTimeout(() => {
+          reject(new Error("WebSocket connection timed out"));
+          ws.close();
+        }, 10000);
+        ws.onopen = () => {
+          this.rejectOpening = null;
+          if (this.connectionTimer) clearTimeout(this.connectionTimer);
+          this.connectionTimer = null;
+          resolve();
+        };
+        ws.onerror = () => {
+          // onclose will follow — let it handle reject + cleanup
+        };
+        ws.onclose = (event) => {
+          this._unloaded = event.code === SESSION_UNLOADED_CLOSE_CODE;
+          this.rejectOpening = null;
+          if (this.connectionTimer) clearTimeout(this.connectionTimer);
+          this.connectionTimer = null;
+          const wasOpening = this.openPromise;
+          this.ws = null;
+          this.openPromise = null;
+          const error = new WebSocketConnectionClosedError();
+          if (wasOpening) reject(error);
+          for (const waiter of this.stateWaiters.splice(0))
+            waiter.reject(error);
+          this.commandCompletions.forEach((completion) => {
+            completion.reject(error);
+          });
+          this.commandCompletions.clear();
+          this.latestState = null;
+          this.pendingCommands = [];
+          this.resetTimeline(error);
+          this.replaced = event.code === 4000;
+          this.disconnectListeners.forEach((listener) => {
+            listener(event.code);
+          });
+        };
+        ws.onmessage = (ev) => this.handleMessage(ev.data);
       };
-      ws.onmessage = (ev) => this.handleMessage(ev.data);
+      if (this.token) {
+        const controller = new AbortController();
+        this.ticketRequest = controller;
+        void ticketedWsUrl(this.url, this.token, controller.signal).then(
+          connect,
+          onError,
+        );
+      } else {
+        connect(this.url);
+      }
     });
     return this.openPromise;
   }
@@ -628,6 +654,8 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     };
 
   close() {
+    this.ticketRequest?.abort();
+    this.ticketRequest = null;
     const error = new WebSocketConnectionClosedError();
     this.rejectOpening?.(error);
     this.rejectOpening = null;
@@ -672,7 +700,6 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
   }
 }
 
-import { appendWsToken } from "@/lib/api";
 import { sessionApiUrl } from "@/lib/session-url";
 import type { StreamMode } from "@/components/darox-ui/stream-mode-store";
 
@@ -684,10 +711,10 @@ export function httpBaseToWsUrl(
   const wsBase = apiBase.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:");
   const url = new URL(sessionApiUrl(wsBase, sessionPath, "ws"));
   url.searchParams.set("stream_mode", streamMode);
-  return appendWsToken(url.toString());
+  return url.toString();
 }
 
-// Module-level cache keyed by URL. It enforces the backend's one-WebSocket-per
+// Module-level cache keyed by URL and connection identity (never credentials). It enforces the backend's one-WebSocket-per
 // session-node contract and lets StrictMode's unmount→remount reuse the same
 // connection instead of needlessly replacing it.
 type CacheEntry = {
@@ -700,15 +727,20 @@ const CLOSE_DELAY_MS = 200;
 
 export function acquireTransport(
   url: string,
+  identity = "",
 ): WebSocketChatTransport<UIMessage> {
-  let entry = transportCache.get(url);
+  const key = JSON.stringify([url, identity]);
+  let entry = transportCache.get(key);
   if (!entry) {
     entry = {
-      transport: new WebSocketChatTransport<UIMessage>({ url }),
+      transport: new WebSocketChatTransport<UIMessage>({
+        url,
+        token: getBackendAuthToken(url),
+      }),
       refs: 0,
       closeTimer: null,
     };
-    transportCache.set(url, entry);
+    transportCache.set(key, entry);
   }
   if (entry.closeTimer) {
     clearTimeout(entry.closeTimer);
@@ -718,19 +750,20 @@ export function acquireTransport(
   return entry.transport;
 }
 
-export function releaseTransport(url: string): void {
-  const entry = transportCache.get(url);
+export function releaseTransport(url: string, identity = ""): void {
+  const key = JSON.stringify([url, identity]);
+  const entry = transportCache.get(key);
   if (!entry) return;
   entry.refs -= 1;
   if (entry.refs > 0) return;
   // Keep this instance terminal, but a newly opened tab may use a new one.
   if (entry.transport.unloaded) {
     entry.transport.close();
-    transportCache.delete(url);
+    transportCache.delete(key);
     return;
   }
   entry.closeTimer = setTimeout(() => {
     entry.transport.close();
-    transportCache.delete(url);
+    transportCache.delete(key);
   }, CLOSE_DELAY_MS);
 }

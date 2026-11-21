@@ -4,7 +4,9 @@ import { create } from "zustand";
 import { setBackendAuthToken } from "@/lib/backend-auth";
 import { createUuid } from "@/lib/id";
 import {
+  browserAuthRequest,
   listProfiles,
+  ManagerHttpError,
   managerRequest,
   normalizeManagerUrl,
   profileApiBase,
@@ -22,6 +24,7 @@ export interface ManagerConnection {
   status: BackendStatus;
   profiles: ProfileView[];
   error?: string;
+  authRequired?: boolean;
 }
 
 interface BackendState {
@@ -51,6 +54,9 @@ interface BackendState {
     profileId: string,
     action: ProfileAction,
   ) => Promise<void>;
+  selectBrowser: () => Promise<void>;
+  signInBrowser: (token: string) => Promise<void>;
+  signOutBrowser: () => Promise<void>;
   initialize: () => void;
 }
 
@@ -58,6 +64,7 @@ const MANAGERS_KEY = "darox_managers_v1";
 const TOKENS_KEY = "darox_manager_tokens_v1";
 const SESSION_TOKENS_KEY = "darox_manager_session_tokens_v1";
 const SELECTION_KEY = "darox_manager_selection_v1";
+const BROWSER_MANAGER_ID = "browser-default";
 const ELECTRON_MANAGER_ID = "electron-default";
 
 function readJson(storage: Storage, key: string, fallback: unknown): any {
@@ -69,7 +76,9 @@ function readJson(storage: Storage, key: string, fallback: unknown): any {
 }
 
 function persist(managers: BackendManagerConfig[]) {
-  const persistentManagers = managers.filter((m) => !m.electronManaged);
+  const persistentManagers = managers.filter(
+    (m) => !m.electronManaged && !m.cookieAuth,
+  );
   localStorage.setItem(
     MANAGERS_KEY,
     JSON.stringify(
@@ -107,6 +116,7 @@ function readManagers(): ManagerConfig[] {
     if (
       !manager ||
       typeof manager.id !== "string" ||
+      manager.id === BROWSER_MANAGER_ID ||
       typeof manager.url !== "string" ||
       typeof manager.name !== "string"
     )
@@ -161,7 +171,7 @@ export const useBackendStore = create<BackendState>((set, get) => {
       execution !== previousExecution;
     if (activeBackendId && execution)
       executions.set(activeBackendId, execution);
-    setBackendAuthToken(manager?.token);
+    setBackendAuthToken(manager?.token, manager?.url, manager?.cookieAuth);
     set({
       activeBackendId,
       apiBase: manager && profile ? profileApiBase(manager, profile.id) : "",
@@ -221,11 +231,14 @@ export const useBackendStore = create<BackendState>((set, get) => {
       const original = input.id
         ? get().managers.find((m) => m.id === input.id)
         : undefined;
+      if (original?.cookieAuth)
+        throw new Error("This connection is managed by the web deployment.");
       const manager: ManagerConfig = {
-        ...input,
+        name: input.name.trim() || input.url.trim(),
+        token: input.token,
+        rememberToken: input.rememberToken,
         id: input.id || createUuid(),
         url: normalizeManagerUrl(input.url),
-        name: input.name.trim() || input.url.trim(),
         ...(original?.electronManaged ? { electronManaged: true } : {}),
       };
       const profiles = await listProfiles(manager);
@@ -264,6 +277,7 @@ export const useBackendStore = create<BackendState>((set, get) => {
     },
 
     deleteManager: (id) => {
+      if (id === BROWSER_MANAGER_ID) return;
       const managers = get().managers.filter((m) => m.id !== id);
       const connections = { ...get().connections };
       delete connections[id];
@@ -299,12 +313,26 @@ export const useBackendStore = create<BackendState>((set, get) => {
           get().managers.find((m) => m.id === id) !== manager
         )
           return;
+        const authRequired =
+          manager.cookieAuth &&
+          error instanceof ManagerHttpError &&
+          error.status === 401;
         set((state) => ({
+          connectionRevision:
+            state.connectionRevision +
+            (authRequired &&
+            state.activeManagerId === id &&
+            !state.connections[id]?.authRequired
+              ? 1
+              : 0),
           connections: {
             ...state.connections,
             [id]: {
               status: "disconnected",
-              profiles: state.connections[id]?.profiles || [],
+              authRequired,
+              profiles: authRequired
+                ? []
+                : state.connections[id]?.profiles || [],
               error:
                 error instanceof Error
                   ? error.message
@@ -393,6 +421,29 @@ export const useBackendStore = create<BackendState>((set, get) => {
       }
     },
 
+    selectBrowser: async () => {
+      if (!get().managers.some((manager) => manager.id === BROWSER_MANAGER_ID))
+        return;
+      select(BROWSER_MANAGER_ID, "");
+      await get().refreshManager(BROWSER_MANAGER_ID);
+    },
+
+    signInBrowser: async (token) => {
+      await browserAuthRequest("login", token);
+      await get().refreshManager(BROWSER_MANAGER_ID);
+      if (get().connections[BROWSER_MANAGER_ID]?.authRequired) {
+        throw new Error(
+          "Browser sign-in did not persist. Check that cookies are allowed.",
+        );
+      }
+    },
+
+    signOutBrowser: async () => {
+      await browserAuthRequest("logout");
+      // Reload to close all live sockets and discard cached conversation data.
+      window.location.reload();
+    },
+
     initialize: () => {
       if (initialized) return;
       initialized = true;
@@ -414,12 +465,25 @@ export const useBackendStore = create<BackendState>((set, get) => {
         } catch (error) {
           console.error("Unable to load Electron Manager configuration", error);
         }
+        const browserManager: BackendManagerConfig | undefined =
+          !window.darox && window.location?.protocol === "https:"
+            ? {
+                id: BROWSER_MANAGER_ID,
+                name: "This deployment",
+                url: window.location.origin,
+                token: "",
+                rememberToken: false,
+                cookieAuth: true,
+              }
+            : undefined;
         const managers = electronManager
           ? [
               ...storedManagers.filter((m) => m.id !== ELECTRON_MANAGER_ID),
               electronManager,
             ]
-          : storedManagers;
+          : browserManager
+            ? [browserManager, ...storedManagers]
+            : storedManagers;
         const selection = readJson(localStorage, SELECTION_KEY, {});
         const manager =
           managers.find((m) => m.id === selection?.managerId) ||

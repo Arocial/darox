@@ -19,6 +19,9 @@ export const ModelPill: FC<{
   streamMode: StreamMode;
 }> = ({ sessionPath, streamMode }) => {
   const apiBase = useBackendStore((s) => s.apiBase);
+  const transportIdentity = useBackendStore(
+    (state) => `${state.activeBackendId}:${state.connectionRevision}`,
+  );
 
   const [model, setModel] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -35,13 +38,13 @@ export const ModelPill: FC<{
 
   // Restore the shared model cache on remount, including confirmed changes.
   useEffect(() => {
-    const transport = acquireTransport(wsUrl);
+    const transport = acquireTransport(wsUrl, transportIdentity);
     const unsubscribe = transport.onModel(setModel);
     return () => {
       unsubscribe();
-      releaseTransport(wsUrl);
+      releaseTransport(wsUrl, transportIdentity);
     };
-  }, [wsUrl]);
+  }, [wsUrl, transportIdentity]);
 
   // Close on outside click.
   useEffect(() => {
@@ -93,7 +96,7 @@ export const ModelPill: FC<{
     setQuery("");
     setError(null);
     setModel(modelRef); // optimistic
-    const transport = acquireTransport(wsUrl);
+    const transport = acquireTransport(wsUrl, transportIdentity);
     try {
       const result = await transport.sendCommand({
         type: "SetModelEvent",
@@ -111,7 +114,7 @@ export const ModelPill: FC<{
       setModel(previous);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      releaseTransport(wsUrl);
+      releaseTransport(wsUrl, transportIdentity);
     }
   };
 

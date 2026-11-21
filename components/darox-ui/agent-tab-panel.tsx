@@ -642,13 +642,16 @@ function AgentChatConnection({
   ...props
 }: AgentChatLoaderProps & { url: string }) {
   const { agentId, agentName } = props;
+  const transportIdentity = useBackendStore(
+    (state) => `${state.activeBackendId}:${state.connectionRevision}`,
+  );
   const [connection, setConnection] = useState<{
     transport: WebSocketChatTransport<UIMessage>;
     initialState: SessionState | null;
   } | null>(null);
 
   useEffect(() => {
-    const transport = acquireTransport(url);
+    const transport = acquireTransport(url, transportIdentity);
     const { activeBackendId, connectionRevision } = useBackendStore.getState();
     const offDisconnect = transport.onDisconnect((code) => {
       const current = useBackendStore.getState();
@@ -676,11 +679,11 @@ function AgentChatConnection({
     return () => {
       offDisconnect();
       stop();
-      releaseTransport(url);
+      releaseTransport(url, transportIdentity);
       useAgentTabs.getState().setBusy(agentId, agentName, false);
     };
     // Status/visibility changes do not replace the Chat or its replay consumer.
-  }, [url, agentId, agentName]);
+  }, [url, agentId, agentName, transportIdentity]);
 
   if (!connection) return <LoadingChat />;
   return <AgentChat {...props} {...connection} url={url} visible={isActive} />;

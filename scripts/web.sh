@@ -103,12 +103,13 @@ echo "Darox HTTPS addresses:"
 for address in "${normalized_addresses[@]}"; do
   echo "  https://$address"
 done
-echo "Darox HTTP addresses:"
+echo "Darox HTTP addresses (temporary compatibility; no encryption or browser sign-in):"
 for host in "${http_hosts[@]}"; do
   echo "  http://$host:3140"
 done
 echo "Manager upstream: $DAROX_MANAGER_UPSTREAM"
 echo "Static files: $DAROX_WEB_ROOT"
-echo "Use any URL above as the Manager URL in Darox; keep Manager token authentication enabled."
+echo "Open an HTTPS address in your browser to sign in with the deployment key."
+echo "For manual Manager connections, prefer HTTPS; keep Manager authentication enabled."
 echo "Trust this Caddy instance's root CA on every client device before installing the PWA."
 exec caddy run --config "$script_dir/Caddyfile" --adapter caddyfile

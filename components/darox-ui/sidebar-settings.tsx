@@ -2,6 +2,8 @@
 
 import {
   ChevronUpIcon,
+  LogInIcon,
+  LogOutIcon,
   PencilIcon,
   PlusIcon,
   PowerIcon,
@@ -11,6 +13,7 @@ import {
 import { Popover } from "radix-ui";
 import { useId, useState } from "react";
 import { toast } from "sonner";
+import { isRemoteHttpManager } from "@/lib/manager-client";
 import { profileKey, useBackendStore } from "./backend-store";
 import { ManagerDialog } from "./manager-connections";
 import {
@@ -147,37 +150,75 @@ export function SidebarSettings() {
                         >
                           <RotateCwIcon className="size-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          aria-label={`Edit ${manager.name}`}
-                          title="Edit connection"
-                          className={actionClass}
-                          onClick={() => {
-                            setEditingId(manager.id);
-                            setOpen(false);
-                            setDialogOpen(true);
-                          }}
-                        >
-                          <PencilIcon className="size-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete ${manager.name}`}
-                          title="Delete connection"
-                          className={actionClass}
-                          onClick={() => {
-                            if (
-                              window.confirm(
-                                `Delete Manager connection “${manager.name}”? This will not stop its profiles.`,
-                              )
-                            ) {
-                              backend.deleteManager(manager.id);
-                            }
-                          }}
-                        >
-                          <Trash2Icon className="size-3.5" />
-                        </button>
+                        {manager.cookieAuth ? (
+                          connection?.authRequired &&
+                          manager.id !== backend.activeManagerId ? (
+                            <button
+                              type="button"
+                              aria-label="Sign in to this deployment"
+                              title="Sign in"
+                              className={actionClass}
+                              onClick={() => {
+                                setOpen(false);
+                                void run(backend.selectBrowser);
+                              }}
+                            >
+                              <LogInIcon className="size-3.5" />
+                            </button>
+                          ) : (
+                            connection?.status === "connected" && (
+                              <button
+                                type="button"
+                                aria-label="Sign out of this deployment"
+                                title="Sign out"
+                                className={actionClass}
+                                onClick={() => void run(backend.signOutBrowser)}
+                              >
+                                <LogOutIcon className="size-3.5" />
+                              </button>
+                            )
+                          )
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              aria-label={`Edit ${manager.name}`}
+                              title="Edit connection"
+                              className={actionClass}
+                              onClick={() => {
+                                setEditingId(manager.id);
+                                setOpen(false);
+                                setDialogOpen(true);
+                              }}
+                            >
+                              <PencilIcon className="size-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${manager.name}`}
+                              title="Delete connection"
+                              className={actionClass}
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    `Delete Manager connection “${manager.name}”? This will not stop its profiles.`,
+                                  )
+                                ) {
+                                  backend.deleteManager(manager.id);
+                                }
+                              }}
+                            >
+                              <Trash2Icon className="size-3.5" />
+                            </button>
+                          </>
+                        )}
                       </div>
+                      {isRemoteHttpManager(manager.url) && (
+                        <p className="mt-2 text-destructive text-xs">
+                          Insecure HTTP connection; tokens and chats are
+                          unencrypted.
+                        </p>
+                      )}
                       {connection?.error && (
                         <p
                           role="alert"

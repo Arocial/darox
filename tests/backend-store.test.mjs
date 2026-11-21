@@ -207,6 +207,14 @@ test("tokens obey remember settings and disappear on deletion; Manager URLs reje
   reset();
   assert.equal(localStorage.getItem("darox_manager_tokens_v1"), "{}");
   assert.equal(normalizeManagerUrl("localhost:3145/"), "http://localhost:3145");
+  assert.equal(
+    normalizeManagerUrl("manager.test:3143"),
+    "https://manager.test:3143",
+  );
+  assert.equal(
+    normalizeManagerUrl("http://manager.test:3140"),
+    "http://manager.test:3140",
+  );
   assert.throws(() => normalizeManagerUrl("https://user:secret@example.com"));
 });
 
@@ -306,4 +314,92 @@ test("Electron bootstrap Manager connects without persisting its token", async (
       "electron-secret",
     ),
   );
+});
+
+test("HTTPS web defaults to a same-origin session; login and logout do not retain the deployment key", async (t) => {
+  // Query suffix gives the web launch its own store, separate from the desktop launch above.
+  const { useBackendStore: browser } = await import(
+    "../components/darox-ui/backend-store.ts?browser"
+  );
+  for (const key of [
+    "darox_manager_selection_v1",
+    "darox_managers_v1",
+    "darox_manager_tokens_v1",
+  ])
+    localStorage.removeItem(key);
+  sessionStorage.removeItem("darox_manager_session_tokens_v1");
+  let reloaded = false;
+  const location = {
+    protocol: "https:",
+    origin: "https://darox.test:3143",
+    reload: () => {
+      reloaded = true;
+    },
+  };
+  window.location = location;
+  const desktop = window.darox;
+  delete window.darox;
+  t.after(() => {
+    window.darox = desktop;
+    delete window.location;
+  });
+  let signedIn = false;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push(url);
+    assert.equal(options.credentials, "same-origin");
+    if (url === "/auth/login") {
+      assert.equal(options.method, "POST");
+      assert.deepEqual(JSON.parse(options.body), { token: "deployment-key" });
+      signedIn = true;
+      return new Response(null, { status: 204 });
+    }
+    if (url === "/auth/logout") {
+      assert.equal(options.method, "POST");
+      assert.equal(options.body, undefined);
+      signedIn = false;
+      return new Response(null, { status: 204 });
+    }
+    assert.equal(url, "https://darox.test:3143/api/profiles");
+    assert.equal(options.headers.has("Authorization"), false);
+    return signedIn
+      ? response([profile()])
+      : new Response(null, { status: 401 });
+  });
+  const authPrompt = new Promise((resolve) => {
+    const unsubscribe = browser.subscribe((state) => {
+      if (state.connections["browser-default"]?.authRequired) {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+  browser.getState().initialize();
+  await authPrompt;
+  assert.equal(browser.getState().activeManagerId, "browser-default");
+  await browser.getState().signInBrowser("deployment-key");
+  assert.equal(browser.getState().status, "connected");
+  assert.equal(browser.getState().managers[0].token, "");
+  assert.equal(getBackendAuthToken(), undefined);
+  for (const storage of [localStorage, sessionStorage]) {
+    for (const key of [
+      "darox_manager_tokens_v1",
+      "darox_manager_session_tokens_v1",
+    ]) {
+      assert.ok(!storage.getItem(key)?.includes("deployment-key"));
+    }
+  }
+  await browser.getState().signOutBrowser();
+  assert.equal(reloaded, true);
+  location.protocol = "http:";
+  await assert.rejects(
+    browser.getState().signInBrowser("deployment-key"),
+    /requires HTTPS/,
+  );
+  assert.deepEqual(calls, [
+    "https://darox.test:3143/api/profiles",
+    "/auth/login",
+    "https://darox.test:3143/api/profiles",
+    "/auth/logout",
+  ]);
 });
