@@ -69,7 +69,7 @@ export function SidebarSettings() {
         ? "animate-pulse bg-yellow-500"
         : "bg-red-500";
 
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<unknown>) {
     try {
       await action();
     } catch (error) {

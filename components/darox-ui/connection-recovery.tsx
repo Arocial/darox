@@ -42,11 +42,14 @@ export function ConnectionRecovery({
       if (!force && transport.connected) return;
       reconnecting = true;
       clearTimeout(timer);
-      setDisconnected(true);
+      if (!transport.connected) setDisconnected(true);
       try {
         const current = await refreshActiveBackend();
-        if (disposed || transport.replaced || transport.unloaded || !current)
+        if (disposed || transport.replaced || transport.unloaded) return;
+        if (!current) {
+          scheduleRetry();
           return;
+        }
         transport.close();
         await transport.waitForState();
         if (!disposed) {
@@ -57,16 +60,20 @@ export function ConnectionRecovery({
       } catch {
         if (!disposed && !transport.replaced && !transport.unloaded) {
           transport.close();
-          clearTimeout(timer);
-          timer = setTimeout(
-            () => void recover(),
-            Math.min(1000 * 2 ** failures++, 30000),
-          );
+          scheduleRetry();
         }
       } finally {
         reconnecting = false;
       }
     };
+    function scheduleRetry() {
+      if (transport.connected) return;
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => void recover(),
+        Math.min(1000 * 2 ** failures++, 30000),
+      );
+    }
     const offDisconnect = transport.onDisconnect((code) => {
       setDisconnected(true);
       setReplaced(code === 4000);

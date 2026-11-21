@@ -420,6 +420,28 @@ async function openTimeline(t, identity) {
   return { transport, socket, chat: new Chat({ transport }) };
 }
 
+test("inputs, edits and commands do not reopen a disconnected chat socket", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t);
+  transport.close();
+  const reply = {
+    id: "question",
+    role: "user",
+    parts: [{ type: "text", text: "question" }],
+  };
+  await assert.rejects(
+    transport.sendUserInput(reply),
+    WebSocketConnectionClosedError,
+  );
+  await assert.rejects(
+    transport.sendCommand({ type: "SetModelEvent", model_ref: "test" }),
+    WebSocketConnectionClosedError,
+  );
+  await chat.sendMessage({ text: "question" });
+  assert.ok(chat.error instanceof WebSocketConnectionClosedError);
+  assert.deepEqual(socket.sent, []);
+  assert.equal(transport.connected, false);
+});
+
 function emitText(socket, id, text) {
   socket.emit({ type: "text-start", id });
   socket.emit({ type: "text-delta", id, delta: text });

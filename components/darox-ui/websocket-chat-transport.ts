@@ -562,7 +562,7 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
 
   sendMessages: ChatTransport<UI_MESSAGE>["sendMessages"] = async (options) => {
     const reply = this.extractReply(options.messages);
-    const state = await this.waitForState();
+    const state = this.requireConnectedState();
     if (state.busy || this.activeSegment || this.timeline.length) {
       throw new Error("Cannot edit or retry while an answer is being read");
     }
@@ -600,9 +600,15 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     this.ws.send(JSON.stringify({ cancel: true }));
   }
 
+  private requireConnectedState(): SessionState {
+    if (!this.connected || !this.latestState)
+      throw new WebSocketConnectionClosedError();
+    return this.latestState;
+  }
+
   /** Send input; the caller owns optimistic timeline insertion and rollback. */
   public async sendUserInput(reply: UI_MESSAGE): Promise<void> {
-    await this.ensureOpen();
+    this.requireConnectedState();
     this.ws!.send(JSON.stringify({ reply }));
   }
 
@@ -615,7 +621,7 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     type: string;
     [key: string]: unknown;
   }): Promise<AgentCommandResult> {
-    await this.ensureOpen();
+    this.requireConnectedState();
     const clientMessageId = createUuid();
     const completionPromise = new Promise<AgentCommandResult>(
       (resolve, reject) => {

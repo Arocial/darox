@@ -94,6 +94,9 @@ test("freshness probes coalesce and refuse reconnect after selection changes", a
   };
   const first = refreshActiveBackend();
   const second = refreshActiveBackend();
+  const direct = backend
+    .getState()
+    .refreshManager(backend.getState().activeManagerId);
   assert.equal(calls, 1);
   backend.setState({
     connectionRevision: backend.getState().connectionRevision + 1,
@@ -101,11 +104,46 @@ test("freshness probes coalesce and refuse reconnect after selection changes", a
   resolve(Response.json([profile("second")]));
   assert.equal(await first, false);
   assert.equal(await second, false);
+  assert.equal(await direct, true);
 });
 
-test("page monitor survives Manager outage and recovers even without session tabs", async () => {
+test("a mid-session timeout preserves the chat but does not authorize a socket reconnect", async () => {
+  seed();
+  const before = backend.getState();
+  const managerId = before.activeManagerId;
   globalThis.fetch = async () => {
-    throw new Error("offline");
+    throw new DOMException("signal timed out", "TimeoutError");
+  };
+  assert.equal(await refreshActiveBackend(), false);
+  const timedOut = backend.getState();
+  assert.equal(timedOut.status, "connected");
+  assert.equal(timedOut.connectionRevision, before.connectionRevision);
+  assert.equal(timedOut.connections[managerId].error, "signal timed out");
+  assert.equal(agents.getState().activeId, "old-session");
+  await assert.rejects(
+    backend.getState().selectProfile(managerId, "coder"),
+    /signal timed out/,
+  );
+
+  globalThis.fetch = async () => Response.json([profile("second")]);
+  assert.equal(await refreshActiveBackend(), true);
+  assert.equal(backend.getState().connections[managerId].error, undefined);
+  assert.equal(
+    backend.getState().connectionRevision,
+    before.connectionRevision,
+  );
+  assert.equal(agents.getState().activeId, "old-session");
+});
+
+test("page monitor recovers from an initial timeout even without session tabs", async () => {
+  const { activeManagerId } = backend.getState();
+  backend.setState({
+    status: "connecting",
+    connections: { [activeManagerId]: { status: "connecting", profiles: [] } },
+  });
+  agents.setState({ tabs: [], activeId: null });
+  globalThis.fetch = async () => {
+    throw new DOMException("signal timed out", "TimeoutError");
   };
   assert.equal(await refreshActiveBackend(), false);
   assert.equal(backend.getState().status, "disconnected");

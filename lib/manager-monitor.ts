@@ -1,22 +1,13 @@
 import { useBackendStore } from "@/components/darox-ui/backend-store";
 
-const refreshes = new Map<string, Promise<void>>();
-
-export function refreshManager(managerId: string): Promise<void> {
-  const existing = refreshes.get(managerId);
-  if (existing) return existing;
-  const request = useBackendStore.getState().refreshManager(managerId);
-  refreshes.set(managerId, request);
-  void request.finally(() => {
-    if (refreshes.get(managerId) === request) refreshes.delete(managerId);
-  });
-  return request;
+export function refreshManager(managerId: string): Promise<boolean> {
+  return useBackendStore.getState().refreshManager(managerId);
 }
 
 export async function refreshActiveBackend(): Promise<boolean> {
   const before = useBackendStore.getState();
   if (!before.activeManagerId) return false;
-  await refreshManager(before.activeManagerId);
+  if (!(await refreshManager(before.activeManagerId))) return false;
   const after = useBackendStore.getState();
   return (
     after.status === "connected" &&

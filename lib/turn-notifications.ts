@@ -64,8 +64,7 @@ export async function focusNotificationSession(
   };
 
   try {
-    await refreshManager(managerId);
-    if (!canFocus()) return;
+    if (!(await refreshManager(managerId)) || !canFocus()) return;
     const previousTab = sourceWorkspace()?.tabs.find(
       (tab) => tab.id === rootId,
     );
@@ -82,8 +81,7 @@ export async function focusNotificationSession(
       tab = targetTab(loaded);
       if (!loaded.active || !tab || !canFocus()) return;
       // The source may not be monitored while another Manager is selected.
-      await refreshManager(managerId);
-      if (!canFocus()) return;
+      if (!(await refreshManager(managerId)) || !canFocus()) return;
     }
     const current = useBackendStore.getState();
     if (!current.selectRunningProfile(managerId, profileId, startedAt)) return;

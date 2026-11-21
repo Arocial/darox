@@ -70,8 +70,10 @@ Use `npx tsc --noEmit && npm run lint` instead or `npm run build:check` (isolate
   interactions, and checks the selected Manager every 3 seconds while visible and
   online (also on foreground/online events and before WebSocket recovery).
   A changed `started_at` invalidates old session tabs before loading active sessions;
-  unchanged executions preserve tabs across network interruptions. The page-level
-  monitor keeps retrying even without mounted chats. Profile start/stop/restart
+  unchanged executions preserve tabs across network interruptions. Temporary Manager
+  probe failures keep established chats mounted, but WebSocket recovery still requires
+  a successful fresh probe. The page-level monitor keeps retrying even without
+  mounted chats. Profile start/stop/restart
   APIs return HTTP 202 to acknowledge an operation; poll for completion and handle HTTP 409.
 - Chat API bases are `<manager-url>/api/profiles/<profile>/proxy`. Node WebSocket and suggestions URLs use `/api/sessions/{session_path}/...`,
   where `session_path` is the full slash-separated `SessionView.path` (including

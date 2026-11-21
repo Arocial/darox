@@ -42,7 +42,7 @@ interface BackendState {
     input: Omit<ManagerConfig, "id"> & { id?: string },
   ) => Promise<void>;
   deleteManager: (id: string) => void;
-  refreshManager: (id: string) => Promise<void>;
+  refreshManager: (id: string) => Promise<boolean>;
   selectProfile: (managerId: string, profileId: string) => Promise<void>;
   selectRunningProfile: (
     managerId: string,
@@ -146,6 +146,10 @@ export function profileKey(managerId: string, profileId: string): string {
 
 export const useBackendStore = create<BackendState>((set, get) => {
   const versions = new Map<string, number>();
+  const probes = new WeakMap<
+    ManagerConfig,
+    { version: number; result: Promise<boolean> }
+  >();
   let initialized = false;
   const executions = new Map<string, string>();
 
@@ -294,60 +298,83 @@ export const useBackendStore = create<BackendState>((set, get) => {
       }
     },
 
-    refreshManager: async (id) => {
+    refreshManager: (id) => {
       const manager = get().managers.find((m) => m.id === id);
-      if (!manager) return;
-      const version = (versions.get(id) || 0) + 1;
-      versions.set(id, version);
-      try {
-        const profiles = await listProfiles(manager);
-        if (
-          versions.get(id) !== version ||
-          get().managers.find((m) => m.id === id) !== manager
-        )
-          return;
-        applyProfiles(manager, profiles);
-      } catch (error) {
-        if (
-          versions.get(id) !== version ||
-          get().managers.find((m) => m.id === id) !== manager
-        )
-          return;
-        const authRequired =
-          manager.cookieAuth &&
-          error instanceof ManagerHttpError &&
-          error.status === 401;
-        set((state) => ({
-          connectionRevision:
-            state.connectionRevision +
-            (authRequired &&
-            state.activeManagerId === id &&
-            !state.connections[id]?.authRequired
-              ? 1
-              : 0),
-          connections: {
-            ...state.connections,
-            [id]: {
-              status: "disconnected",
-              authRequired,
-              profiles: authRequired
-                ? []
-                : state.connections[id]?.profiles || [],
-              error:
-                error instanceof Error
-                  ? error.message
-                  : "Unable to reach Manager.",
+      if (!manager) return Promise.resolve(false);
+      const version = versions.get(id) || 0;
+      const existing = probes.get(manager);
+      if (existing?.version === version) return existing.result;
+      const result = (async () => {
+        try {
+          const profiles = await listProfiles(manager);
+          if (
+            (versions.get(id) || 0) !== version ||
+            get().managers.find((m) => m.id === id) !== manager
+          )
+            return false;
+          applyProfiles(manager, profiles);
+          return true;
+        } catch (error) {
+          if (
+            (versions.get(id) || 0) !== version ||
+            get().managers.find((m) => m.id === id) !== manager
+          )
+            return false;
+          const previous = get().connections[id];
+          const message =
+            error instanceof Error ? error.message : "Unable to reach Manager.";
+          const temporary =
+            error instanceof TypeError ||
+            (error instanceof Error && error.name === "TimeoutError") ||
+            (error instanceof ManagerHttpError && error.status >= 500);
+          // An unavailable probe does not invalidate the last known worker execution.
+          if (temporary && previous?.status === "connected") {
+            set((state) => ({
+              connections: {
+                ...state.connections,
+                [id]: { ...previous, error: message },
+              },
+            }));
+            return false;
+          }
+          const authRequired =
+            manager.cookieAuth &&
+            error instanceof ManagerHttpError &&
+            error.status === 401;
+          set((state) => ({
+            connectionRevision:
+              state.connectionRevision +
+              (authRequired &&
+              state.activeManagerId === id &&
+              !state.connections[id]?.authRequired
+                ? 1
+                : 0),
+            connections: {
+              ...state.connections,
+              [id]: {
+                status: "disconnected",
+                authRequired,
+                profiles: authRequired
+                  ? []
+                  : state.connections[id]?.profiles || [],
+                error: message,
+              },
             },
-          },
-        }));
-        syncActive();
-      }
+          }));
+          syncActive();
+          return false;
+        }
+      })().finally(() => {
+        if (probes.get(manager)?.result === result) probes.delete(manager);
+      });
+      probes.set(manager, { version, result });
+      return result;
     },
 
     selectProfile: async (managerId, profileId) => {
-      await get().refreshManager(managerId);
+      const refreshed = await get().refreshManager(managerId);
       const connection = get().connections[managerId];
-      if (connection?.status !== "connected")
+      if (!refreshed || connection?.status !== "connected")
         throw new Error(connection?.error || "Manager disconnected.");
       const profile = connection.profiles.find((p) => p.id === profileId);
       if (!profile)
@@ -396,9 +423,9 @@ export const useBackendStore = create<BackendState>((set, get) => {
         // A 202 acknowledges the operation; only a subsequent terminal view completes it.
         const deadline = Date.now() + 45000;
         while (get().managers.find((m) => m.id === managerId) === manager) {
-          await get().refreshManager(managerId);
+          const refreshed = await get().refreshManager(managerId);
           const connection = get().connections[managerId];
-          if (connection?.status !== "connected")
+          if (!refreshed || connection?.status !== "connected")
             throw new Error(connection?.error || "Manager disconnected.");
           const profile = connection.profiles.find((p) => p.id === profileId);
           if (!profile)
@@ -430,6 +457,10 @@ export const useBackendStore = create<BackendState>((set, get) => {
 
     signInBrowser: async (token) => {
       await browserAuthRequest("login", token);
+      versions.set(
+        BROWSER_MANAGER_ID,
+        (versions.get(BROWSER_MANAGER_ID) || 0) + 1,
+      );
       await get().refreshManager(BROWSER_MANAGER_ID);
       if (get().connections[BROWSER_MANAGER_ID]?.authRequired) {
         throw new Error(
