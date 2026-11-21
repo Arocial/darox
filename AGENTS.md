@@ -187,8 +187,9 @@ errors leave remote connections usable. Logs go to user-data `manager.log`. For 
 inherits the project working directory and shell environment. An optional
 `npm run web -- <host[:port]>... [--manager <upstream>]`
 script runs Caddy independently, serving HTTP on port 3140 and HTTPS on port
-3143 by default with `tls internal` for every required host/IP argument. It
-proxies `/api/*` to the configured Manager (default port 3145) and serves
+3143 by default with `tls internal` for the supplied host/IP arguments. The
+first non-wildcard IP is the no-SNI fallback unless overridden by
+`--default-sni <host>`. It proxies `/api/*` and `/auth/*` to the configured Manager (default port 3145) and serves
 other requests from the static `out/` directory; it never starts Manager. Clients must resolve the supplied host and
 trust Caddy's root CA. Use the same HTTPS origin as both the web and Manager URL.
 See README for overrides and certificate setup.

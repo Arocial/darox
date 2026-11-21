@@ -144,7 +144,18 @@ The script requires one or more hostname or IP address arguments; there is no
 default domain. Each address uses port `3143` unless it includes another port.
 Caddy also serves HTTP on port `3140` without redirecting to HTTPS. It binds
 the requested ports on `0.0.0.0` and uses `tls internal` to issue
-a certificate covering every supplied hostname and IP address.
+a certificate for each supplied hostname or IP address. For TLS clients that
+omit SNI (such as browsers connecting by IP), the script uses the first IP
+argument other than `0.0.0.0` or `[::]`. If you supply multiple IPs, put the IP
+clients actually use first, or set `--default-sni` to that IP without a port:
+
+```bash
+npm run web -- 0.0.0.0 es 172.18.0.113 localhost --default-sni 172.18.0.113
+```
+
+Only one fallback can be selected. With port forwarding, use the client-facing
+IP in this setting and keep the HTTPS listen port set to the forwarded target.
+
 Configure name resolution on each client so every supplied hostname points to this computer's
 LAN IP (for example via a hosts entry or an existing local name-resolution setup);
 the script does not configure DNS or advertise mDNS. Ensure port 3143 is not

@@ -2,13 +2,15 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: npm run web -- <host[:port]>... [--manager <upstream>]"
+  echo "Usage: npm run web -- <host[:port]>... [--manager <upstream>] [--default-sni <host>]"
   echo "At least one host or IP address is required; HTTPS default port: 3143; HTTP port: 3140"
   echo "Manager upstream: --manager (default: DAROX_MANAGER_UPSTREAM or 127.0.0.1:3145)"
+  echo "TLS fallback: --default-sni (default: first non-wildcard IP address)"
   echo "Static files: DAROX_WEB_ROOT (default: project out directory)"
 }
 
 addresses=()
+default_sni=""
 manager_upstream="${DAROX_MANAGER_UPSTREAM:-127.0.0.1:3145}"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 web_root="${DAROX_WEB_ROOT:-$script_dir/../out}"
@@ -39,6 +41,19 @@ while [[ $# -gt 0 ]]; do
       manager_upstream="$upstream"
       shift
       ;;
+    --default-sni|--default-sni=*)
+      if [[ "$1" == --default-sni ]]; then
+        default_sni="${2:-}"
+        shift
+      else
+        default_sni="${1#*=}"
+      fi
+      if [[ -z "$default_sni" || "$default_sni" == --* ]]; then
+        echo "--default-sni requires a configured hostname or IP without a port." >&2
+        exit 1
+      fi
+      shift
+      ;;
     --*)
       echo "Unknown option: $1" >&2
       usage >&2
@@ -63,6 +78,8 @@ fi
 
 normalized_addresses=()
 http_hosts=()
+auto_sni=""
+matched_sni=false
 for address in "${addresses[@]}"; do
   if [[ ! "$address" =~ ^([a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(:([0-9]+))?$ ]]; then
     echo "Invalid address '$address': expected a hostname or IP address with an optional port, without a scheme or path." >&2
@@ -82,10 +99,28 @@ for address in "${addresses[@]}"; do
     exit 1
   fi
 
+  sni_host="${host#[}"
+  sni_host="${sni_host%]}"
+  if [[ "$sni_host" != 0.0.0.0 && "$sni_host" != :: ]]; then
+    if [[ "$default_sni" == "$sni_host" || "$default_sni" == "$host" ]]; then
+      matched_sni=true
+      default_sni="$sni_host"
+    fi
+    if [[ -z "$auto_sni" && ( "$host" == \[* || "$host" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ) ]]; then
+      auto_sni="$sni_host"
+    fi
+  fi
   http_hosts+=("$host")
   address="$host:$port_number"
   normalized_addresses+=("$address")
 done
+
+if [[ -n "$default_sni" && "$matched_sni" != true ]]; then
+  echo "--default-sni must match one of the configured hostnames or IPs (without a port)." >&2
+  exit 1
+fi
+default_sni="${default_sni:-$auto_sni}"
+export DAROX_DEFAULT_SNI_OPTION="${default_sni:+default_sni $default_sni}"
 
 export DAROX_HTTPS_ADDRESSES
 DAROX_HTTPS_ADDRESSES="${normalized_addresses[0]}"
@@ -107,6 +142,9 @@ echo "Darox HTTP addresses (temporary compatibility; no encryption or browser si
 for host in "${http_hosts[@]}"; do
   echo "  http://$host:3140"
 done
+if [[ -n "$default_sni" ]]; then
+  echo "TLS fallback for clients without SNI: $default_sni"
+fi
 echo "Manager upstream: $DAROX_MANAGER_UPSTREAM"
 echo "Static files: $DAROX_WEB_ROOT"
 echo "Open an HTTPS address in your browser to sign in with the deployment key."
