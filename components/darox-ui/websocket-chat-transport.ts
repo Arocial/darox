@@ -727,7 +727,7 @@ const CLOSE_DELAY_MS = 200;
 
 export function acquireTransport(
   url: string,
-  identity = "",
+  identity: string,
 ): WebSocketChatTransport<UIMessage> {
   const key = JSON.stringify([url, identity]);
   let entry = transportCache.get(key);
@@ -750,7 +750,7 @@ export function acquireTransport(
   return entry.transport;
 }
 
-export function releaseTransport(url: string, identity = ""): void {
+export function releaseTransport(url: string, identity: string): void {
   const key = JSON.stringify([url, identity]);
   const entry = transportCache.get(key);
   if (!entry) return;

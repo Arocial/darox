@@ -190,17 +190,17 @@ test("StrictMode skips the probed socket, while a true Chat remount gets fresh r
   });
   const url = "ws://chat-remount";
   // A ModelPill-like subscriber keeps the URL cache entry alive throughout.
-  const cachedTransport = acquireTransport(url);
-  t.after(() => releaseTransport(url));
+  const cachedTransport = acquireTransport(url, "test-profile:0");
+  t.after(() => releaseTransport(url, "test-profile:0"));
   const mount = () => {
     let dispose;
     const ready = new Promise((resolve, reject) => {
-      const transport = acquireTransport(url);
+      const transport = acquireTransport(url, "test-profile:0");
       assert.equal(transport, cachedTransport);
       const stop = startChatConnection(transport, resolve, reject);
       dispose = () => {
         stop();
-        releaseTransport(url);
+        releaseTransport(url, "test-profile:0");
       };
     });
     return { ready, dispose };
@@ -208,12 +208,12 @@ test("StrictMode skips the probed socket, while a true Chat remount gets fresh r
 
   // A StrictMode probe is set up and cleaned up before the real setup.
   const probe = startChatConnection(
-    acquireTransport(url),
+    acquireTransport(url, "test-profile:0"),
     assert.fail,
     assert.fail,
   );
   probe();
-  releaseTransport(url);
+  releaseTransport(url, "test-profile:0");
   const first = mount();
   const firstState = await first.ready;
   assert.equal(firstState.history[0].id, "1");
@@ -265,8 +265,8 @@ for (const handoff of [false, true]) {
       });
 
       const url = `ws://chat-delayed-close-${handoff ? "handoff" : "abandoned"}`;
-      const transport = acquireTransport(url);
-      t.after(() => releaseTransport(url));
+      const transport = acquireTransport(url, "test-profile:0");
+      t.after(() => releaseTransport(url, "test-profile:0"));
       const mount = () => {
         let dispose;
         const ready = new Promise((resolve, reject) => {

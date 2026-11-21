@@ -1,12 +1,12 @@
 import { useEffect, useRef } from "react";
-import {
-  acquireTransport,
-  releaseTransport,
-  type BackendCommand,
+import type { UIMessage } from "ai";
+import type {
+  BackendCommand,
+  WebSocketChatTransport,
 } from "@/components/darox-ui/websocket-chat-transport";
 
 export function useBackendCommands(
-  url: string,
+  transport: Pick<WebSocketChatTransport<UIMessage>, "onCommand">,
   onCommand: (cmd: BackendCommand) => void,
 ) {
   const onCommandRef = useRef(onCommand);
@@ -15,15 +15,8 @@ export function useBackendCommands(
     onCommandRef.current = onCommand;
   }, [onCommand]);
 
-  useEffect(() => {
-    if (!url) return;
-
-    const transport = acquireTransport(url);
-    const unsubscribe = transport.onCommand((cmd) => onCommandRef.current(cmd));
-
-    return () => {
-      unsubscribe();
-      releaseTransport(url);
-    };
-  }, [url]);
+  useEffect(
+    () => transport.onCommand((cmd) => onCommandRef.current(cmd)),
+    [transport],
+  );
 }

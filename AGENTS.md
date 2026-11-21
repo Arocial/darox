@@ -121,7 +121,7 @@ The global frontend preference is `auto`, `full`, or `concise`. `auto` resolves 
 The channel carries two types of data:
 
 1. **AI Generation Stream**: Standard Vercel AI SDK content parts (`text-*`, `tool-*`, etc.) flow directly into the chat thread UI.
-2. **Backend Commands (`cmd-*`)**: Application-level instructions pushed from the server. The transport intercepts any frame starting with `cmd-` and dispatches it globally via `useBackendCommands`.
+2. **Backend Commands (`cmd-*`)**: Application-level instructions pushed from the server. The transport intercepts any frame starting with `cmd-` and dispatches it to subscribers. `useBackendCommands` subscribes to the same transport instance used to send chat inputs.
    - `cmd-turn-state`: Reports the retained turn's busy/idle boundary. A busy
      frame or snapshot opens a waiting SDK segment before output arrives.
      Started messages split it so their echoes are inserted before the next segment.

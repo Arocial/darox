@@ -169,7 +169,6 @@ function AgentChat({
   workspace,
   initialState,
   transport,
-  url,
   visible,
 }: {
   agentId: string;
@@ -179,7 +178,6 @@ function AgentChat({
   workspace: string;
   initialState: SessionState | null;
   transport: WebSocketChatTransport<UIMessage>;
-  url: string;
   visible: boolean;
 }) {
   const apiBase = useBackendStore((s) => s.apiBase);
@@ -414,7 +412,7 @@ function AgentChat({
     [transport, chat.setMessages, subscribeToSnapshots],
   );
 
-  useBackendCommands(url, (cmd) => {
+  useBackendCommands(transport, (cmd) => {
     if (cmd.type === "cmd-turn-state") {
       applyBusyState(cmd.busy === true);
     } else if (cmd.type === "cmd-client-input") {
@@ -686,7 +684,7 @@ function AgentChatConnection({
   }, [url, agentId, agentName, transportIdentity]);
 
   if (!connection) return <LoadingChat />;
-  return <AgentChat {...props} {...connection} url={url} visible={isActive} />;
+  return <AgentChat {...props} {...connection} visible={isActive} />;
 }
 
 export function AgentTabPanel({

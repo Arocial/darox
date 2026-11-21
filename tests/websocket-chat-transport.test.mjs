@@ -380,7 +380,7 @@ test("Bearer WS opens use a fresh path-bound ticket; concurrent waiters share on
   transport.close();
 });
 
-async function openTimeline(t) {
+async function openTimeline(t, identity) {
   let socket;
   class MockSocket {
     static OPEN = 1;
@@ -407,9 +407,13 @@ async function openTimeline(t) {
   }
   const original = globalThis.WebSocket;
   globalThis.WebSocket = MockSocket;
-  const transport = new WebSocketChatTransport({ url: "ws://timeline" });
+  const url = "ws://timeline";
+  const transport = identity
+    ? acquireTransport(url, identity)
+    : new WebSocketChatTransport({ url });
   t.after(() => {
     transport.close();
+    if (identity) releaseTransport(url, identity);
     globalThis.WebSocket = original;
   });
   await transport.waitForState();
@@ -574,14 +578,21 @@ test("an active reader flushes before a later input and buffered reply are repla
   assert.equal(transport.hasTimelineEntries, false);
 });
 
-test("a started acknowledgment clears only its pending input before snapshot recovery", async (t) => {
-  const { transport, socket, chat } = await openTimeline(t);
+test("the identity-scoped chat transport acknowledges its submitted input before snapshot recovery", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t, "test-profile:1");
   const message = {
     id: "server-input",
     role: "user",
     parts: [{ type: "text", text: "question" }],
   };
-  let pendingIds = ["local-input", "another-input"];
+  const reply = {
+    ...message,
+    id: "local-input",
+    metadata: {
+      custom: { chatInputEventResult: { client_message_id: "local-input" } },
+    },
+  };
+  let pendingIds = [reply.id, "another-input"];
   t.after(
     transport.onCommand((cmd) => {
       const acknowledgedId = getAcknowledgedInputClientId(cmd);
@@ -593,6 +604,10 @@ test("a started acknowledgment clears only its pending input before snapshot rec
   const reading = chat.resumeStream();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(chat.status, "submitted");
+  await transport.sendUserInput(reply);
+  assert.deepEqual(socket.sent, [{ reply }]);
+  const { client_message_id } =
+    socket.sent[0].reply.metadata.custom.chatInputEventResult;
   const started = {
     type: "cmd-client-input",
     input_id: "server-input",
@@ -600,7 +615,7 @@ test("a started acknowledgment clears only its pending input before snapshot rec
   };
   socket.emit(started); // A replay has no local client id.
   assert.deepEqual(pendingIds, ["local-input", "another-input"]);
-  socket.emit({ ...started, client_message_id: "local-input" });
+  socket.emit({ ...started, client_message_id });
   assert.deepEqual(pendingIds, ["another-input"]);
   assert.deepEqual(chat.messages, []);
 
@@ -787,7 +802,7 @@ test("an unload close is terminal for that transport, including during initial c
     globalThis.WebSocket = originalWebSocket;
   });
   const url = "ws://test-unloaded";
-  const unloaded = acquireTransport(url);
+  const unloaded = acquireTransport(url, "test-profile:0");
   const disconnects = [];
   unloaded.onDisconnect((code) => disconnects.push(code));
   await assert.rejects(unloaded.waitForState(), WebSocketConnectionClosedError);
@@ -796,12 +811,12 @@ test("an unload close is terminal for that transport, including during initial c
   unloaded.close();
   await assert.rejects(unloaded.waitForState(), WebSocketConnectionClosedError);
   assert.equal(sockets.length, 1);
-  releaseTransport(url);
+  releaseTransport(url, "test-profile:0");
 
-  const reopened = acquireTransport(url);
+  const reopened = acquireTransport(url, "test-profile:0");
   t.after(() => {
     reopened.close();
-    releaseTransport(url);
+    releaseTransport(url, "test-profile:0");
   });
   assert.notEqual(reopened, unloaded);
   assert.deepEqual((await reopened.waitForState()).history, []);
