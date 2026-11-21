@@ -342,6 +342,7 @@ export const ComposerWithCommandMenu: FC<{
         }
         rows={1}
         autoFocus
+        unstable_focusOnScrollToBottom={false}
         aria-label="Message input"
         submitMode={showMenu ? "none" : "enter"}
         unstable_insertNewlineOnTouchEnter
