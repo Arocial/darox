@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { Chat } from "@ai-sdk/react";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import { getAcknowledgedInputClientId } from "../components/darox-ui/chat-input-ack.ts";
+import {
+  getAcknowledgedInputClientId,
+  getStartedUserEcho,
+} from "../components/darox-ui/chat-input-ack.ts";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -380,8 +383,13 @@ test("Bearer WS opens use a fresh path-bound ticket; concurrent waiters share on
   transport.close();
 });
 
-async function openTimeline(t, identity) {
+const { createChatSnapshotTracker } = await import(
+  "../components/darox-ui/chat-connection-lifecycle.ts"
+);
+
+async function openTimeline(t, { identity, snapshots = [] } = {}) {
   let socket;
+  let connectionCount = 0;
   class MockSocket {
     static OPEN = 1;
     static CLOSED = 3;
@@ -389,9 +397,14 @@ async function openTimeline(t, identity) {
     sent = [];
     constructor() {
       socket = this;
+      const snapshot = snapshots[connectionCount++] ?? {
+        type: "state",
+        history: [],
+        busy: false,
+      };
       queueMicrotask(() => {
         this.onopen();
-        this.emit({ type: "state", history: [], busy: false });
+        this.emit(snapshot);
       });
     }
     send(raw) {
@@ -417,7 +430,13 @@ async function openTimeline(t, identity) {
     globalThis.WebSocket = original;
   });
   await transport.waitForState();
-  return { transport, socket, chat: new Chat({ transport }) };
+  return {
+    transport,
+    get socket() {
+      return socket;
+    },
+    chat: new Chat({ transport }),
+  };
 }
 
 test("inputs, edits and commands do not reopen a disconnected chat socket", async (t) => {
@@ -457,6 +476,119 @@ function emitUser(socket, id) {
   });
   return message;
 }
+
+test("assistant IDs match across live output, reconnect replay, and completed snapshots", async (t) => {
+  const firstId = "assistant-segment-first";
+  const secondId = "assistant-segment-second";
+  const firstAnswer = "first answer";
+  const secondAnswer = "second answer";
+  const input = (id) => ({
+    id,
+    role: "user",
+    parts: [{ type: "text", text: id }],
+    metadata: { custom: { user_input_id: id } },
+  });
+  const emitInput = (socket, id, clientId) => {
+    socket.emit({
+      type: "cmd-client-input",
+      input_id: id,
+      client_message_id: clientId,
+      payload: { type: "message", status: "started", message: input(id) },
+    });
+  };
+  const assistant = (id, text) => ({
+    id,
+    role: "assistant",
+    parts: [{ type: "text", text, state: "done" }],
+  });
+  const messages = [
+    input("first input"),
+    assistant(firstId, firstAnswer),
+    input("second input"),
+    assistant(secondId, secondAnswer),
+  ];
+  const completed = {
+    type: "state",
+    busy: false,
+    history: messages.map((message) => ({ type: "message", message })),
+  };
+  const timeline = await openTimeline(t, {
+    snapshots: [
+      undefined,
+      { type: "state", history: [], busy: true },
+      completed,
+    ],
+  });
+  const { chat, transport } = timeline;
+  const subscribeToSnapshots = createChatSnapshotTracker(
+    await transport.waitForState(),
+    chat,
+  );
+  t.after(
+    subscribeToSnapshots(transport, {
+      prepare() {},
+      currentDrain: () => null,
+      replaceHistory: ({ history }) => {
+        chat.messages = history;
+      },
+      setReady() {},
+    }),
+  );
+  const readInput = () => {
+    const message = getStartedUserEcho(transport.takeUserBoundary());
+    assert.ok(message);
+    chat.messages = [...chat.messages, message];
+  };
+  const emitAssistant = (socket, messageId, text) => {
+    socket.emit({ type: "start", messageId });
+    emitText(socket, "text-part", text);
+  };
+  const visible = (history) =>
+    history.map(({ id, role, parts }) => [
+      id,
+      role,
+      parts.map((part) => part.text),
+    ]);
+
+  const liveSocket = timeline.socket;
+  liveSocket.emit({ type: "cmd-turn-state", busy: true });
+  emitInput(liveSocket, "first input", "first client id");
+  readInput();
+  const live = chat.resumeStream();
+  emitAssistant(liveSocket, firstId, firstAnswer);
+  emitInput(liveSocket, "second input", "second client id");
+  await live;
+  assert.equal(chat.error, undefined);
+  assert.deepEqual(visible(chat.messages), visible(messages.slice(0, 2)));
+
+  // The checkpoint precedes the whole active turn. Replace history before
+  // replaying the already seen segment and its following user boundary.
+  liveSocket.close();
+  const recovering = await transport.waitForState();
+  assert.equal(recovering.busy, true);
+  assert.deepEqual(chat.messages, []);
+  const replaySocket = timeline.socket;
+  assert.notEqual(replaySocket, liveSocket);
+  emitInput(replaySocket, "first input");
+  emitAssistant(replaySocket, firstId, firstAnswer);
+  emitInput(replaySocket, "second input");
+  emitAssistant(replaySocket, secondId, secondAnswer);
+  replaySocket.emit({ type: "cmd-turn-state", busy: false });
+  readInput();
+  await chat.resumeStream();
+  readInput();
+  await chat.resumeStream();
+  assert.equal(chat.error, undefined);
+  assert.deepEqual(visible(chat.messages), visible(messages));
+  assert.equal(transport.hasTimelineEntries, false);
+
+  replaySocket.close();
+  const snapshot = await transport.waitForState();
+  assert.equal(snapshot.busy, false);
+  assert.deepEqual(visible(snapshot.history), visible(chat.messages));
+  assert.deepEqual(visible(chat.messages), visible(messages));
+  assert.equal(await transport.reconnectToStream({ chatId: chat.id }), null);
+});
 
 test("a submitted input starts waiting before the first output chunk", async (t) => {
   const { transport, socket, chat } = await openTimeline(t);
@@ -601,7 +733,9 @@ test("an active reader flushes before a later input and buffered reply are repla
 });
 
 test("the identity-scoped chat transport acknowledges its submitted input before snapshot recovery", async (t) => {
-  const { transport, socket, chat } = await openTimeline(t, "test-profile:1");
+  const { transport, socket, chat } = await openTimeline(t, {
+    identity: "test-profile:1",
+  });
   const message = {
     id: "server-input",
     role: "user",

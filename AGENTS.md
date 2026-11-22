@@ -123,6 +123,10 @@ The global frontend preference is `auto`, `full`, or `concise`. `auto` resolves 
 The channel carries two types of data:
 
 1. **AI Generation Stream**: Standard Vercel AI SDK content parts (`text-*`, `tool-*`, etc.) flow directly into the chat thread UI.
+   Arox sends a stable `start.messageId` for each assistant segment, matching
+   its snapshot `UIMessage.id`. Started user echoes retain the server message
+   ID when it matches `user_input_id`; `client_message_id` acknowledges the
+   local submission rather than identifying the message in history.
 2. **Backend Commands (`cmd-*`)**: Application-level instructions pushed from the server. The transport intercepts any frame starting with `cmd-` and dispatches it to subscribers. `useBackendCommands` subscribes to the same transport instance used to send chat inputs.
    - `cmd-turn-state`: Reports the retained turn's busy/idle boundary. A busy
      frame or snapshot opens a waiting SDK segment before output arrives.

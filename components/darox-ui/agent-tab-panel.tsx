@@ -18,7 +18,8 @@ import {
 } from "@/components/darox-ui/chat-connection-lifecycle";
 import {
   getAcknowledgedInputClientId,
-  getStartedUserMessage,
+  getStartedUserEcho,
+  getUserInputId,
 } from "@/components/darox-ui/chat-input-ack";
 import { AgentIdContext } from "@/components/darox-ui/agent-id-context";
 import { SessionPathContext } from "@/components/darox-ui/session-path-context";
@@ -57,15 +58,6 @@ import {
   CompactionMarkersContext,
   type CompactionMarkerItem,
 } from "@/components/darox-ui/compaction-marker-context";
-
-function getUserInputId(message: UIMessage): string | undefined {
-  if (message.role !== "user") return undefined;
-  const metadata = message.metadata as
-    | { custom?: { user_input_id?: unknown } }
-    | undefined;
-  const userInputId = metadata?.custom?.user_input_id;
-  return typeof userInputId === "string" ? userInputId : undefined;
-}
 
 function getClientMessageId(message: UIMessage): string | undefined {
   if (message.role !== "user") return undefined;
@@ -218,7 +210,7 @@ function AgentChat({
   >([]);
   const applyUserBoundary = useCallback(
     (cmd: BackendCommand) => {
-      const message = getStartedUserMessage(cmd);
+      const message = getStartedUserEcho(cmd);
       if (!message) return;
       const clientMessageId = cmd.client_message_id;
       if (
@@ -229,28 +221,8 @@ function AgentChat({
       if (typeof clientMessageId === "string") {
         seenClientMessageIdsRef.current.add(clientMessageId);
       }
-      const echoedMessage =
-        typeof clientMessageId === "string"
-          ? {
-              ...message,
-              // The backend message id can be shared by every accepted input
-              // in one retained turn. The client id is unique per submission
-              // and also replaces the matching optimistic message in-place.
-              id: clientMessageId,
-              metadata: {
-                ...(message.metadata as object | undefined),
-                custom: {
-                  ...(message.metadata as { custom?: Record<string, unknown> })
-                    ?.custom,
-                  chatInputEventResult: {
-                    client_message_id: clientMessageId,
-                  },
-                },
-              },
-            }
-          : message;
       chat.setMessages((current) =>
-        reconcileServerUserMessages(current, [echoedMessage]),
+        reconcileServerUserMessages(current, [message]),
       );
     },
     [chat.setMessages],
