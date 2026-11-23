@@ -2,14 +2,16 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: npm run web -- <host[:port]>... [--manager <upstream>] [--default-sni <host>]"
-  echo "At least one host or IP address is required; HTTPS default port: 3143; HTTP port: 3140"
+  echo "Usage: npm run web -- <host[:port]>... [--http] [--manager <upstream>] [--default-sni <host>]"
+  echo "At least one host or IP address is required; HTTPS default port: 3143"
+  echo "HTTP compatibility: --http (default: off; port: 3140)"
   echo "Manager upstream: --manager (default: DAROX_MANAGER_UPSTREAM or 127.0.0.1:3145)"
   echo "TLS fallback: --default-sni (default: first non-wildcard IP address)"
   echo "Static files: DAROX_WEB_ROOT (default: project out directory)"
 }
 
 addresses=()
+enable_http=false
 default_sni=""
 manager_upstream="${DAROX_MANAGER_UPSTREAM:-127.0.0.1:3145}"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,6 +22,10 @@ while [[ $# -gt 0 ]]; do
     --help|-h)
       usage
       exit 0
+      ;;
+    --http)
+      enable_http=true
+      shift
       ;;
     --manager)
       option="$1"
@@ -94,8 +100,8 @@ for address in "${addresses[@]}"; do
     exit 1
   fi
 
-  if (( port_number == 3140 )); then
-    echo "HTTPS port 3140 is reserved for HTTP." >&2
+  if [[ "$enable_http" == true ]] && (( port_number == 3140 )); then
+    echo "HTTPS port 3140 conflicts with --http." >&2
     exit 1
   fi
 
@@ -138,10 +144,14 @@ echo "Darox HTTPS addresses:"
 for address in "${normalized_addresses[@]}"; do
   echo "  https://$address"
 done
-echo "Darox HTTP addresses (temporary compatibility; no encryption or browser sign-in):"
-for host in "${http_hosts[@]}"; do
-  echo "  http://$host:3140"
-done
+export DAROX_HTTP_IMPORT=""
+if [[ "$enable_http" == true ]]; then
+  DAROX_HTTP_IMPORT="import darox_http"
+  echo "Darox HTTP addresses (temporary compatibility; no encryption or browser sign-in):"
+  for host in "${http_hosts[@]}"; do
+    echo "  http://$host:3140"
+  done
+fi
 if [[ -n "$default_sni" ]]; then
   echo "TLS fallback for clients without SNI: $default_sni"
 fi

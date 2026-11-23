@@ -142,9 +142,9 @@ npm run web -- darox.example:8443 192.168.1.20:8443 \
 
 The script requires one or more hostname or IP address arguments; there is no
 default domain. Each address uses port `3143` unless it includes another port.
-Caddy also serves HTTP on port `3140` without redirecting to HTTPS. It binds
-the requested ports on `0.0.0.0` and uses `tls internal` to issue
-a certificate for each supplied hostname or IP address. For TLS clients that
+Caddy serves only HTTPS by default. It binds the requested ports on `0.0.0.0`
+and uses `tls internal` to issue a certificate for each supplied hostname or IP
+address. For TLS clients that
 omit SNI (such as browsers connecting by IP), the script uses the first IP
 argument other than `0.0.0.0` or `[::]`. If you supply multiple IPs, put the IP
 clients actually use first, or set `--default-sni` to that IP without a port:
@@ -177,8 +177,9 @@ Secure, HttpOnly browser session cookie; Darox does not store the deployment key
 Use **Sign out** in the Backend menu to end the browser session. Desktop and
 manually added Managers still use Bearer authentication.
 
-Port `3140` remains a full HTTP entry point with no HTTPS redirect, but browser
-cookie sign-in is unavailable there. To use it temporarily, explicitly add
+For temporary compatibility, `npm run web -- darox.example --http` adds a full
+HTTP entry point on port `3140` without redirecting to HTTPS. Browser cookie
+sign-in is unavailable there. To use it, explicitly add
 `http://<host>:3140` as a Manager URL and enter its API token. HTTP exposes tokens
 and chats in plaintext; use it only for temporary compatibility on trusted
 networks. For local development, a manually configured loopback HTTP Manager

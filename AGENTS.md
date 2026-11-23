@@ -64,8 +64,8 @@ Use `npx tsc --noEmit && npm run lint` instead or `npm run build:check` (isolate
 - `AROX_API_TOKEN` configures Manager authentication. HTTPS browser deployments
   default to same-origin session cookies; a 401 prompts for the deployment key,
   submitted only to `/auth/login` and not retained by JS. `/auth/logout` signs out.
-  The Caddy HTTP 3140 entry point remains available for explicit Bearer compatibility,
-  but does not support cookie sign-in. Manual Manager URLs default to HTTPS except loopback.
+  Pass `--http` to enable Caddy’s HTTP port 3140 for Bearer compatibility; it
+  does not support cookie sign-in. Manual Manager URLs default to HTTPS except loopback.
 - The frontend fetches `/api/profiles` on initial load and explicit profile-related
   interactions, and checks the selected Manager every 3 seconds while visible and
   online (also on foreground/online events and before WebSocket recovery).
@@ -191,10 +191,10 @@ errors leave remote connections usable. Logs go to user-data `manager.log`. For 
 `npm run web:dev` and `npm run manager` separately. Manager commands require
 `arox-manager` on PATH; the standalone shortcut accepts `-- --config <path>` and
 inherits the project working directory and shell environment. An optional
-`npm run web -- <host[:port]>... [--manager <upstream>]`
-script runs Caddy independently, serving HTTP on port 3140 and HTTPS on port
-3143 by default with `tls internal` for the supplied host/IP arguments. The
-first non-wildcard IP is the no-SNI fallback unless overridden by
+`npm run web -- <host[:port]>... [--manager <upstream>] [--http]`
+script runs Caddy independently, serving HTTPS on port 3143 by default with
+`tls internal` for the supplied host/IP arguments. HTTP is off unless `--http`
+enables port 3140. The first non-wildcard IP is the no-SNI fallback unless overridden by
 `--default-sni <host>`. It proxies `/api/*` and `/auth/*` to the configured Manager (default port 3145) and serves
 other requests from the static `out/` directory; it never starts Manager. Clients must resolve the supplied host and
 trust Caddy's root CA. Use the same HTTPS origin as both the web and Manager URL.

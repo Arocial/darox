@@ -21,8 +21,8 @@ writeFileSync(join(webRoot, "index.html"), "test");
 writeFileSync(
   fakeCaddy,
   `#!/usr/bin/env bash
-printf 'addresses=%s\nmanager=%s\nweb=%s\nargs=%s\n' \
-  "$DAROX_HTTPS_ADDRESSES" "$DAROX_MANAGER_UPSTREAM" "$DAROX_WEB_ROOT" "$*"
+printf 'addresses=%s\nmanager=%s\nweb=%s\nhttp_import=%s\nargs=%s\n' \
+  "$DAROX_HTTPS_ADDRESSES" "$DAROX_MANAGER_UPSTREAM" "$DAROX_WEB_ROOT" "$DAROX_HTTP_IMPORT" "$*"
 `,
 );
 chmodSync(fakeCaddy, 0o755);
@@ -54,13 +54,34 @@ test("Web script configures certificates for multiple addresses and the static r
     result.stdout,
     /addresses=darox\.example:3143, 192\.168\.1\.20:8443/,
   );
-  assert.match(result.stdout, /http:\/\/darox\.example:3140/);
+  assert.doesNotMatch(result.stdout, /http:\/\/darox\.example:3140/);
+  assert.match(result.stdout, /^http_import=$/m);
   assert.match(result.stdout, /manager=http:\/\/manager\.lan:3145/);
   assert.ok(result.stdout.includes(`web=${webRoot}`));
   assert.match(
     result.stdout,
     /args=run --config .*\/scripts\/Caddyfile --adapter caddyfile/,
   );
+});
+
+test("Web script enables cleartext HTTP on port 3140 only with --http", () => {
+  const result = run(["darox.example", "192.168.1.20:8443", "--http"]);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^http_import=import darox_http$/m);
+  assert.match(result.stdout, /http:\/\/darox\.example:3140/);
+  assert.match(result.stdout, /http:\/\/192\.168\.1\.20:3140/);
+  assert.match(result.stdout, /https:\/\/darox\.example:3143/);
+});
+
+test("Web script allows HTTPS on port 3140 unless --http uses it", () => {
+  const result = run(["darox.example:3140"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /https:\/\/darox\.example:3140/);
+
+  const conflict = run(["darox.example:3140", "--http"]);
+  assert.equal(conflict.status, 1);
+  assert.match(conflict.stderr, /HTTPS port 3140 conflicts with --http/);
 });
 
 test("Web script keeps the Manager environment upstream as the default", () => {

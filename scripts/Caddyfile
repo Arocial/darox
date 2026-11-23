@@ -26,10 +26,14 @@
 	}
 }
 
-http://:3140 {
-	bind 0.0.0.0
-	import darox_routes
+(darox_http) {
+	http://:3140 {
+		bind 0.0.0.0
+		import darox_routes
+	}
 }
+
+{$DAROX_HTTP_IMPORT}
 
 https://{$DAROX_HTTPS_ADDRESSES} {
 	bind 0.0.0.0
