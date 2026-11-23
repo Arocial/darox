@@ -6,6 +6,8 @@ This file provides guidance to coding agents (AI assistants) when working with c
 
 Darox is a chatbot UI built with Next.js (static export) and Electron for cross-platform desktop distribution. It uses the AI SDK for chat and @assistant-ui/react for conversation UI components.
 
+If you need to check backend behavior, consult the Arox repository, usually at `../arox`.
+
 ## Commands
 
 ```bash
