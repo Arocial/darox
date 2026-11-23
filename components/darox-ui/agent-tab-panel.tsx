@@ -168,7 +168,7 @@ function AgentChat({
   sessionPath: string;
   agentName: string;
   status: string;
-  workspace: string;
+  workspace: string | null;
   initialState: SessionState | null;
   transport: WebSocketChatTransport<UIMessage>;
   visible: boolean;
@@ -570,7 +570,7 @@ type AgentChatLoaderProps = {
   sessionPath: string;
   agentName: string;
   status: string;
-  workspace: string;
+  workspace: string | null;
   isActive: boolean;
 };
 
@@ -666,11 +666,9 @@ function AgentChatConnection({
 
 export function AgentTabPanel({
   agentId,
-  workspace,
   agentTab,
 }: {
   agentId: string;
-  workspace: string;
   agentTab: AgentTab;
 }) {
   useEffect(() => {
@@ -730,7 +728,7 @@ export function AgentTabPanel({
                 sessionPath={agent.path.join("/")}
                 agentName={agent.name}
                 status={agent.status}
-                workspace={workspace}
+                workspace={agent.workspace}
                 isActive={isRootActive && activeAgent.id === agent.id}
                 desiredStreamMode={desiredStreamMode}
               />

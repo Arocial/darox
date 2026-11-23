@@ -1,5 +1,6 @@
 "use client";
 import { daroxFetch } from "@/lib/api";
+import { normalizeWorkspace } from "@/lib/workspace";
 
 import { create } from "zustand";
 import { useBackendStore } from "@/components/darox-ui/backend-store";
@@ -9,7 +10,7 @@ export type AgentTab = {
   path: string[];
   name: string;
   status: string;
-  workspace: string;
+  workspace: string | null;
   subagents: AgentTab[];
   treeLoaded: boolean;
 };
@@ -35,7 +36,7 @@ export function summaryToAgentTab(session: SessionSummary): AgentTab {
     path: session.path,
     name: session.agent_name,
     status: session.active ? "active" : "idle",
-    workspace: session.workspace || "",
+    workspace: normalizeWorkspace(session.workspace),
     subagents: [],
     treeLoaded: false,
   };
@@ -87,7 +88,7 @@ type AgentTabsState = AgentWorkspace & {
   clearCompletionUnread: (sessionId: string) => void;
   setBusy: (sessionId: string, agentName: string, busy: boolean) => void;
 
-  createAgent: (workspace: string) => Promise<AgentTab | null>;
+  createAgent: (workspace: string | null) => Promise<AgentTab | null>;
   deleteAgent: (id: string) => Promise<boolean>;
   deleteSession: (id: string) => Promise<boolean>;
   loadSessions: () => Promise<void>;
@@ -264,14 +265,14 @@ export const useAgentTabs = create<AgentTabsState>((set, get) => ({
       };
     }),
 
-  createAgent: async (workspace: string) => {
+  createAgent: async (workspace: string | null) => {
     try {
       const { apiBase, activeBackendId, isCurrent } =
         activeBackendRequestContext();
       const res = await daroxFetch(`${apiBase}/api/sessions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspace }),
+        body: JSON.stringify({ workspace: normalizeWorkspace(workspace) }),
       });
       if (!res.ok) throw new Error("Failed to create agent");
       const tab = sessionToAgentTab(await res.json());

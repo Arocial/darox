@@ -2,15 +2,7 @@
 
 import { useEffect } from "react";
 import { useAgentTabs } from "@/components/darox-ui/agent-store";
-
-function formatTabLabel(workspace: string) {
-  if (!workspace || typeof workspace !== "string") {
-    return { dirName: "Unknown" };
-  }
-  const parts = workspace.replace(/\/+$/, "").split("/");
-  const dirName = parts[parts.length - 1] || workspace;
-  return { dirName };
-}
+import { workspaceDisplayName } from "@/lib/workspace";
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -34,7 +26,7 @@ export function WindowTitleUpdater() {
       return;
     }
 
-    const { dirName } = formatTabLabel(activeTab.workspace);
+    const dirName = workspaceDisplayName(activeTab.workspace);
     const hasBusy = Object.values(isBusy[activeId] || {}).some((v) => v);
     const hasUnreadCompletion = Object.values(
       completionUnread[activeId] || {},

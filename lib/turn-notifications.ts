@@ -14,6 +14,7 @@ import type {
 } from "@/electron/turn-notifications";
 import { managerRequest } from "@/lib/manager-client";
 import { refreshManager } from "@/lib/manager-monitor";
+import { normalizeWorkspace } from "@/lib/workspace";
 
 let latestActivation = 0;
 
@@ -119,7 +120,7 @@ export function listenForTurnNotificationClicks(): (() => void) | undefined {
 
 export async function notifyTurnCompletion(
   agentName: string,
-  workspace: string,
+  workspace: string | null,
   sessionPath: string,
   apiBase: string,
 ): Promise<void> {
@@ -138,9 +139,12 @@ export async function notifyTurnCompletion(
           sessionPath,
         }
       : null;
+  const normalizedWorkspace = normalizeWorkspace(workspace);
   const input: TurnNotificationInput = {
     title: `Turn completed: ${agentName}`,
-    body: `Task completed in ${workspace}`,
+    body: normalizedWorkspace
+      ? `Task completed in ${normalizedWorkspace}`
+      : "Task completed",
     target,
   };
   try {

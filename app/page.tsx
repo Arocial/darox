@@ -100,11 +100,7 @@ export default function Chat() {
                   activeId === tab.id ? "visible z-10" : "invisible z-0"
                 }`}
               >
-                <AgentTabPanel
-                  agentId={tab.id}
-                  workspace={tab.workspace}
-                  agentTab={tab}
-                />
+                <AgentTabPanel agentId={tab.id} agentTab={tab} />
               </div>
             );
           })}
@@ -137,7 +133,8 @@ export default function Chat() {
         )}
         {backendStatus === "connected" && tabs.length === 0 && (
           <div className="flex h-full items-center justify-center text-muted-foreground">
-            No agents open. Click &quot;New&quot; to create one.
+            No agents open. Click &quot;New Chat&quot; or choose a workspace to
+            create one.
           </div>
         )}
       </div>

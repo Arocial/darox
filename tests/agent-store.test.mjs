@@ -20,6 +20,9 @@ const { useBackendStore: backend } = await import(
 const { useAgentTabs: agents, sessionToAgentTab } = await import(
   "../components/darox-ui/agent-store.ts"
 );
+const { workspaceDisplayName, workspaceHistoryKey } = await import(
+  "../lib/workspace.ts"
+);
 
 const session = (id, active = true) => ({
   id,
@@ -54,7 +57,13 @@ async function setup(t, sessions) {
   const requests = [];
   t.mock.method(globalThis, "fetch", (url, options) => {
     const { promise, resolve, reject } = Promise.withResolvers();
-    requests.push({ method: options.method ?? "GET", url, resolve, reject });
+    requests.push({
+      method: options.method ?? "GET",
+      url,
+      body: options.body,
+      resolve,
+      reject,
+    });
     return promise;
   });
   function takeRequest(method, url) {
@@ -319,4 +328,54 @@ test("an unloaded tree disappears immediately and only refreshes the root list",
   assert.deepEqual(tabIds(), [second.id]);
   assert.deepEqual(agents.getState().sessions, [second]);
   assert.deepEqual(requests, []);
+});
+
+test("creating and mapping unbound sessions preserves null workspace across trees and helpers", async (t) => {
+  const { takeRequest } = await setup(t, []);
+
+  const created = agents.getState().createAgent(null);
+  const request = takeRequest("POST", sessionsUrl());
+  assert.deepEqual(JSON.parse(request.body), { workspace: null });
+  request.resolve(
+    Response.json({
+      ...session("unbound"),
+      workspace: null,
+      children: [
+        {
+          ...session("bound-child"),
+          path: ["unbound", "bound-child"],
+          workspace: "/work/child",
+          children: [],
+        },
+      ],
+    }),
+  );
+  const tab = await created;
+  assert.equal(tab.workspace, null);
+  assert.equal(tab.subagents[0].workspace, "/work/child");
+
+  const boundRootWithIsolatedChild = sessionToAgentTab({
+    ...session("bound"),
+    workspace: "/work/bound",
+    children: [
+      {
+        ...session("isolated"),
+        path: ["bound", "isolated"],
+        workspace: null,
+        children: [],
+      },
+    ],
+  });
+  assert.equal(boundRootWithIsolatedChild.workspace, "/work/bound");
+  assert.equal(boundRootWithIsolatedChild.subagents[0].workspace, null);
+
+  assert.equal(workspaceDisplayName(null), "No workspace");
+  assert.equal(workspaceDisplayName(""), "No workspace");
+  assert.equal(workspaceDisplayName("/work/project/"), "project");
+  assert.equal(workspaceDisplayName("C:\\Users\\dev\\repo\\"), "repo");
+  assert.equal(
+    workspaceHistoryKey("/work/project"),
+    "cmd_history:/work/project",
+  );
+  assert.equal(workspaceHistoryKey(null), "cmd_history:__no_workspace__");
 });

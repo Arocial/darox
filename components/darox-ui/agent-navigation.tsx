@@ -11,16 +11,16 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { workspaceDisplayName } from "@/lib/workspace";
 
 export function AgentNavigation() {
   const [mobile, setMobile] = useState(false);
   const [open, setOpen] = useState(false);
   const activeId = useAgentTabs((state) => state.activeId);
-  const workspace = useAgentTabs(
-    (state) => state.tabs.find((tab) => tab.id === state.activeId)?.workspace,
+  const activeTab = useAgentTabs((state) =>
+    state.tabs.find((tab) => tab.id === state.activeId),
   );
-  const workspaceName =
-    workspace?.split(/[\\/]/).filter(Boolean).pop() || workspace;
+  const title = activeTab ? workspaceDisplayName(activeTab.workspace) : "Darox";
   useEffect(() => {
     const media = window.matchMedia("(max-width: 767px)");
     const update = () => setMobile(media.matches);
@@ -54,8 +54,11 @@ export function AgentNavigation() {
           </div>
         </DialogContent>
       </Dialog>
-      <span className="min-w-0 truncate font-medium text-sm" title={workspace}>
-        {workspaceName || "Darox"}
+      <span
+        className="min-w-0 truncate font-medium text-sm"
+        title={activeTab?.workspace ?? undefined}
+      >
+        {title}
       </span>
     </div>
   );

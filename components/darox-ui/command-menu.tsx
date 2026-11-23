@@ -28,7 +28,7 @@ import {
 const TOUCH_PRIMARY_QUERY = "(pointer: coarse) and (not (any-pointer: fine))";
 const UNSELECTED_VALUE = "__none__";
 
-function useCommandHistory(workspace: string, text: string) {
+function useCommandHistory(workspace: string | null, text: string) {
   const [history, setHistory] = useState<string[]>([]);
 
   useEffect(() => {

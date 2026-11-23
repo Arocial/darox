@@ -2,6 +2,7 @@
 
 import {
   FolderIcon,
+  FolderPlusIcon,
   MessageSquareIcon,
   PlusIcon,
   RotateCwIcon,
@@ -22,6 +23,7 @@ import type {
   AgentTab,
   SessionSummary,
 } from "@/components/darox-ui/agent-store";
+import { normalizeWorkspace, workspaceDisplayName } from "@/lib/workspace";
 
 function formatRelativeTime(dateString?: string) {
   if (!dateString) return "";
@@ -37,12 +39,6 @@ function formatRelativeTime(dateString?: string) {
   const diffInDays = Math.floor(diffInHours / 24);
   if (diffInDays < 7) return `${diffInDays}d ago`;
   return date.toLocaleDateString();
-}
-
-function workspaceName(workspace?: string | null) {
-  return (
-    workspace?.split(/[\\/]/).filter(Boolean).pop() || workspace || "Untitled"
-  );
 }
 
 function measureWorkspacePath(row: HTMLButtonElement) {
@@ -108,7 +104,7 @@ async function pickDirectory(): Promise<string | null> {
     }
   }
   const dir = prompt("Enter workspace directory path on the backend computer:");
-  return dir || null;
+  return dir?.trim() || null;
 }
 
 function lastUserMessages(session?: SessionSummary): string[] {
@@ -134,15 +130,17 @@ const ActiveTabItem = ({
   activeId: string | null;
   completionUnread: Record<string, boolean>;
   onSelect: (id: string) => void;
-  onReset: (e: React.MouseEvent, id: string, workspace: string) => void;
+  onReset: (e: React.MouseEvent, id: string, workspace: string | null) => void;
   onClose: (e: React.MouseEvent, id: string) => void;
 }) => {
-  const dirName = workspaceName(tab.workspace);
+  const workspace = normalizeWorkspace(tab.workspace);
+  const dirName = workspaceDisplayName(workspace);
   const messages = lastUserMessages(session);
   const hasUnreadCompletion = Object.values(completionUnread || {}).some(
     (v) => v,
   );
   const isActive = activeId === tab.id;
+  const resetLabel = workspace ? "New chat in workspace" : "New chat";
   return (
     <div
       className={`group relative flex w-full items-start gap-1 border-r-2 px-3 py-2 transition-colors ${
@@ -155,7 +153,9 @@ const ActiveTabItem = ({
         onClick={() => onSelect(tab.id)}
         {...workspacePathHandlers}
         className="workspace-path-row flex min-w-0 flex-1 items-start gap-2 text-left"
-        title={messages.length > 0 ? messages.join("\n") : tab.workspace}
+        title={
+          messages.length > 0 ? messages.join("\n") : workspace || undefined
+        }
       >
         <MessageSquareIcon
           className={`mt-0.5 size-4 shrink-0 ${isActive ? "text-primary" : "opacity-70"}`}
@@ -163,16 +163,22 @@ const ActiveTabItem = ({
         <div className="min-w-0 flex-1">
           <div
             className={`flex items-center gap-1.5 text-sm ${isActive ? "font-bold" : "font-medium"}`}
-            title={tab.workspace}
+            title={workspace || undefined}
           >
-            <span className="max-w-1/2 shrink-0 truncate">{dirName}</span>
+            <span
+              className={
+                workspace ? "max-w-1/2 shrink-0 truncate" : "min-w-0 truncate"
+              }
+            >
+              {dirName}
+            </span>
             {hasUnreadCompletion && (
               <span
                 className="size-2 shrink-0 rounded-full bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.5)]"
                 title="Task completed"
               />
             )}
-            <WorkspacePath path={tab.workspace} />
+            <WorkspacePath path={workspace} />
           </div>
           <div className="mt-0.5 flex items-center justify-between gap-2 text-muted-foreground text-xs">
             <span className="flex-1 truncate">
@@ -186,12 +192,12 @@ const ActiveTabItem = ({
       </button>
       <div className="mt-0.5 flex shrink-0 items-center gap-1">
         <button
-          onClick={(e) => onReset(e, tab.id, tab.workspace)}
+          onClick={(e) => onReset(e, tab.id, workspace)}
           className={`rounded-sm p-0.5 transition-opacity hover:bg-foreground/20 hover:text-foreground focus-visible:opacity-100 max-md:opacity-100 ${
             isActive ? "opacity-100" : "opacity-0 group-hover:opacity-100"
           }`}
-          title="New chat in workspace"
-          aria-label="New chat in workspace"
+          title={resetLabel}
+          aria-label={resetLabel}
         >
           <SquarePenIcon className="size-3.5" />
         </button>
@@ -217,7 +223,7 @@ const WorkspaceItem = ({
   workspace: string;
   onSelect: (ws: string) => void;
 }) => {
-  const dirName = workspaceName(workspace);
+  const dirName = workspaceDisplayName(workspace);
   return (
     <button
       onClick={() => onSelect(workspace)}
@@ -244,8 +250,8 @@ const SessionItem = ({
   onSelect: (session: SessionSummary) => void;
   onDelete: (e: React.MouseEvent, id: string) => void;
 }) => {
-  const workspace = session.workspace;
-  const dirName = workspaceName(workspace);
+  const workspace = normalizeWorkspace(session.workspace);
+  const dirName = workspaceDisplayName(workspace);
   const lastMessages = lastUserMessages(session);
   const tooltipText =
     lastMessages && lastMessages.length > 0
@@ -265,8 +271,12 @@ const SessionItem = ({
           className="flex items-center gap-1.5 text-sm"
           title={workspace || undefined}
         >
-          <span className="max-w-1/2 shrink-0 truncate">
-            {dirName || session.id.slice(0, 8)}
+          <span
+            className={
+              workspace ? "max-w-1/2 shrink-0 truncate" : "min-w-0 truncate"
+            }
+          >
+            {dirName}
           </span>
           <WorkspacePath path={workspace} />
         </div>
@@ -310,6 +320,10 @@ export const AgentTabBar = () => {
   const [showWorkspaces, setShowWorkspaces] = useState(true);
   const [showSessions, setShowSessions] = useState(true);
 
+  const handleNewChat = useCallback(async () => {
+    await createAgent(null);
+  }, [createAgent]);
+
   const handleAdd = useCallback(async () => {
     const workspace = await pickDirectory();
     if (!workspace) return;
@@ -338,7 +352,7 @@ export const AgentTabBar = () => {
   );
 
   const handleReset = useCallback(
-    async (e: React.MouseEvent, id: string, workspace: string) => {
+    async (e: React.MouseEvent, id: string, workspace: string | null) => {
       e.stopPropagation();
       const newTab = await createAgent(workspace);
       if (newTab && !(await deleteAgent(id))) {
@@ -398,8 +412,8 @@ export const AgentTabBar = () => {
     const seen = new Set<string>();
     const workspaces: { workspace: string; updated_at: string }[] = [];
     for (const session of sessions) {
-      const ws = session.workspace;
-      if (typeof ws === "string" && !seen.has(ws)) {
+      const ws = normalizeWorkspace(session.workspace);
+      if (ws && !seen.has(ws)) {
         seen.add(ws);
         workspaces.push({ workspace: ws, updated_at: session.updated_at });
       }
@@ -409,6 +423,16 @@ export const AgentTabBar = () => {
 
   return (
     <div className="flex h-full w-64 shrink-0 flex-col border-r bg-muted/30">
+      <div className="border-b p-2">
+        <button
+          type="button"
+          onClick={handleNewChat}
+          className="flex w-full items-center gap-2 rounded-md border bg-background px-3 py-2 text-left font-medium text-sm shadow-xs transition-colors hover:bg-accent hover:text-accent-foreground"
+        >
+          <PlusIcon className="size-4 shrink-0" />
+          <span className="truncate">New Chat</span>
+        </button>
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto py-2">
         {activeTabs.length > 0 && (
           <div className="mb-4">
@@ -458,12 +482,13 @@ export const AgentTabBar = () => {
           {showWorkspaces && (
             <div className="mt-1">
               <button
+                type="button"
                 onClick={handleAdd}
                 className="flex w-full items-center gap-2 border-transparent border-r-2 px-3 py-2 text-left text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
               >
-                <PlusIcon className="size-4 shrink-0 opacity-70" />
+                <FolderPlusIcon className="size-4 shrink-0 opacity-70" />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm">New (Choose Workspace)</div>
+                  <div className="truncate text-sm">Choose Workspace...</div>
                 </div>
               </button>
               {recentWorkspaces.map(({ workspace }) => (

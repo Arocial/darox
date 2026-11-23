@@ -281,3 +281,31 @@ test("a notification lookup cannot restore a target removed by a newer WebSocket
   assert.equal(agents.getState().tabs[0], liveTree);
   assert.equal(agents.getState().notificationSelection, null);
 });
+
+test("turn completion notification omits workspace text when session has no workspace", async (t) => {
+  setup(t);
+  let nativeInput;
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      darox: {
+        async showTurnNotification(input) {
+          nativeInput = input;
+          return true;
+        },
+      },
+    },
+  });
+  t.after(() => {
+    delete globalThis.window;
+  });
+
+  await notifyTurnCompletion(
+    "assistant",
+    null,
+    "root",
+    backend.getState().apiBase,
+  );
+  assert.equal(nativeInput.title, "Turn completed: assistant");
+  assert.equal(nativeInput.body, "Task completed");
+});

@@ -1,12 +1,17 @@
 "use client";
 
 import { createContext, useContext } from "react";
+import { workspaceHistoryKey } from "@/lib/workspace";
 
-export const WorkspaceContext = createContext<string | null>(null);
+const MISSING_WORKSPACE = Symbol("missing-workspace");
 
-export function useWorkspace(): string {
+export const WorkspaceContext = createContext<
+  string | null | typeof MISSING_WORKSPACE
+>(MISSING_WORKSPACE);
+
+export function useWorkspace(): string | null {
   const workspace = useContext(WorkspaceContext);
-  if (!workspace) {
+  if (workspace === MISSING_WORKSPACE) {
     throw new Error(
       "useWorkspace must be used within a WorkspaceContext.Provider",
     );
@@ -14,6 +19,6 @@ export function useWorkspace(): string {
   return workspace;
 }
 
-export function historyKey(workspace: string): string {
-  return `cmd_history:${workspace}`;
+export function historyKey(workspace: string | null): string {
+  return workspaceHistoryKey(workspace);
 }
