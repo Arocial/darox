@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { MessageRepository } from "@assistant-ui/core/internal";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+// The React barrel opens a MessagePort under Node; load only the converter.
+import { convertExternalMessages } from "../node_modules/@assistant-ui/core/dist/react/runtimes/external-message-converter.js";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -14,9 +17,8 @@ registerHooks({
   },
 });
 
-const { createChatSnapshotTracker, startChatConnection } = await import(
-  "../components/darox-ui/chat-connection-lifecycle.ts"
-);
+const { createChatSnapshotTracker, getChatRuntimeError, startChatConnection } =
+  await import("../components/darox-ui/chat-connection-lifecycle.ts");
 const { acquireTransport, releaseTransport, WebSocketConnectionClosedError } =
   await import("../components/darox-ui/websocket-chat-transport.ts");
 
@@ -112,6 +114,40 @@ test("recovery waits for the old drain and only applies the latest snapshot", as
   assert.deepEqual(applied, [latest]);
   assert.equal(ready, true);
   cleanup();
+});
+
+test("a disconnect before the first reply chunk does not leave an assistant branch", () => {
+  const messages = [
+    { id: "earlier-user", role: "user", content: "Earlier question" },
+    { id: "earlier-assistant", role: "assistant", content: "Earlier answer" },
+    { id: "user", role: "user", content: "Question" },
+  ];
+  const repository = new MessageRepository();
+  const render = (timeline, error) => {
+    const rendered = convertExternalMessages(
+      timeline,
+      (message) => message,
+      false,
+      {
+        error: getChatRuntimeError(error)?.message,
+      },
+    );
+    rendered.forEach((message, index) => {
+      repository.addOrUpdateMessage(rendered[index - 1]?.id ?? null, message);
+    });
+    repository.resetHead(rendered.at(-1).id);
+  };
+
+  render(messages, new WebSocketConnectionClosedError());
+  render([
+    ...messages,
+    { id: "assistant:user", role: "assistant", content: "Completed offline" },
+  ]);
+  assert.deepEqual(repository.getBranches("assistant:user"), [
+    "assistant:user",
+  ]);
+  const modelError = new Error("Model failed");
+  assert.equal(getChatRuntimeError(modelError), modelError);
 });
 
 test("an idle recovery clears only the old WebSocket error after the drain", async () => {

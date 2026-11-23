@@ -3,6 +3,14 @@ import {
   WebSocketConnectionClosedError,
 } from "@/components/darox-ui/websocket-chat-transport";
 
+// ConnectionRecovery reports socket loss outside the thread. Passing it to
+// assistant-ui can create a synthetic assistant message that survives as a branch.
+export function getChatRuntimeError(
+  error: Error | undefined,
+): Error | undefined {
+  return error instanceof WebSocketConnectionClosedError ? undefined : error;
+}
+
 type SnapshotTransport = {
   onState: (listener: (state: SessionState) => void) => () => void;
   onDisconnect: (listener: () => void) => () => void;
