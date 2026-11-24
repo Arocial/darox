@@ -369,8 +369,8 @@ test("creating and mapping unbound sessions preserves null workspace across tree
   assert.equal(boundRootWithIsolatedChild.workspace, "/work/bound");
   assert.equal(boundRootWithIsolatedChild.subagents[0].workspace, null);
 
-  assert.equal(workspaceDisplayName(null), "No workspace");
-  assert.equal(workspaceDisplayName(""), "No workspace");
+  assert.equal(workspaceDisplayName(null), "Auto Workspace");
+  assert.equal(workspaceDisplayName(""), "Auto Workspace");
   assert.equal(workspaceDisplayName("/work/project/"), "project");
   assert.equal(workspaceDisplayName("C:\\Users\\dev\\repo\\"), "repo");
   assert.equal(

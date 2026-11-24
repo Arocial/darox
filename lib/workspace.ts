@@ -1,4 +1,4 @@
-export const NO_WORKSPACE_LABEL = "No workspace";
+const AUTO_WORKSPACE_LABEL = "Auto Workspace";
 const NO_WORKSPACE_HISTORY_KEY = "cmd_history:__no_workspace__";
 
 export function normalizeWorkspace(workspace?: string | null): string | null {
@@ -9,7 +9,7 @@ export function normalizeWorkspace(workspace?: string | null): string | null {
 
 export function workspaceDisplayName(workspace?: string | null): string {
   const normalized = normalizeWorkspace(workspace);
-  if (!normalized) return NO_WORKSPACE_LABEL;
+  if (!normalized) return AUTO_WORKSPACE_LABEL;
   return normalized.split(/[\\/]/).filter(Boolean).pop() || normalized;
 }
 

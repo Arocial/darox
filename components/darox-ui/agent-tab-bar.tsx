@@ -25,6 +25,9 @@ import type {
 } from "@/components/darox-ui/agent-store";
 import { normalizeWorkspace, workspaceDisplayName } from "@/lib/workspace";
 
+const NEW_SESSION_ACTION_CLASS =
+  "flex w-full items-center gap-2 border-transparent border-r-2 px-3 py-2 text-left text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground";
+
 function formatRelativeTime(dateString?: string) {
   if (!dateString) return "";
   const date = new Date(dateString);
@@ -320,7 +323,7 @@ export const AgentTabBar = () => {
   const [showNewSession, setShowNewSession] = useState(true);
   const [showSessions, setShowSessions] = useState(true);
 
-  const handleNewChat = useCallback(async () => {
+  const handleNewAutoWorkspace = useCallback(async () => {
     await createAgent(null);
   }, [createAgent]);
 
@@ -408,7 +411,7 @@ export const AgentTabBar = () => {
     [sessions, openSessionIds, closingSessionIds],
   );
   // Extract unique workspaces from sessions
-  const recentWorkspaces = useMemo(() => {
+  const quickWorkspaces = useMemo(() => {
     const seen = new Set<string>();
     const workspaces: { workspace: string; updated_at: string }[] = [];
     for (const session of sessions) {
@@ -424,59 +427,6 @@ export const AgentTabBar = () => {
   return (
     <div className="flex h-full w-64 shrink-0 flex-col border-r bg-muted/30">
       <div className="min-h-0 flex-1 overflow-y-auto py-2">
-        <div className="mb-4">
-          <button
-            type="button"
-            aria-expanded={showNewSession}
-            onClick={() => setShowNewSession((expanded) => !expanded)}
-            className="flex w-full items-center justify-between px-3 py-1.5 text-left font-semibold text-muted-foreground text-xs uppercase tracking-wider transition-colors hover:text-foreground"
-          >
-            <span>New Session</span>
-            {showNewSession ? (
-              <ChevronDownIcon className="size-3.5" />
-            ) : (
-              <ChevronRightIcon className="size-3.5" />
-            )}
-          </button>
-
-          {showNewSession && (
-            <div className="mt-1">
-              <div className="px-2">
-                <button
-                  type="button"
-                  onClick={handleNewChat}
-                  className="flex w-full items-center gap-2 rounded-md border bg-background px-3 py-2 text-left font-medium text-sm shadow-xs transition-colors hover:bg-accent hover:text-accent-foreground"
-                >
-                  <PlusIcon className="size-4 shrink-0" />
-                  <span className="truncate">New Chat</span>
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={handleChooseWorkspace}
-                className="flex w-full items-center gap-2 border-transparent border-r-2 px-3 py-2 text-left text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
-              >
-                <FolderPlusIcon className="size-4 shrink-0 opacity-70" />
-                <span className="truncate text-sm">Choose Workspace…</span>
-              </button>
-              {recentWorkspaces.length > 0 && (
-                <>
-                  <div className="px-3 py-1.5 font-medium text-muted-foreground text-xs">
-                    Recent Workspaces
-                  </div>
-                  {recentWorkspaces.map(({ workspace }) => (
-                    <WorkspaceItem
-                      key={workspace}
-                      workspace={workspace}
-                      onSelect={handleNewInWorkspace}
-                    />
-                  ))}
-                </>
-              )}
-            </div>
-          )}
-        </div>
-
         {activeTabs.length > 0 && (
           <div className="mb-4">
             <div className="px-3 py-1.5 font-bold text-primary text-xs uppercase tracking-wider">
@@ -496,6 +446,58 @@ export const AgentTabBar = () => {
             ))}
           </div>
         )}
+
+        <div className="mb-4">
+          <button
+            type="button"
+            aria-expanded={showNewSession}
+            onClick={() => setShowNewSession((expanded) => !expanded)}
+            className="flex w-full items-center justify-between px-3 py-1.5 text-left font-semibold text-muted-foreground text-xs uppercase tracking-wider transition-colors hover:text-foreground"
+          >
+            <span>New Session</span>
+            {showNewSession ? (
+              <ChevronDownIcon className="size-3.5" />
+            ) : (
+              <ChevronRightIcon className="size-3.5" />
+            )}
+          </button>
+
+          {showNewSession && (
+            <div className="mt-1">
+              <button
+                type="button"
+                onClick={handleNewAutoWorkspace}
+                title="Use a workspace created for this session"
+                className={NEW_SESSION_ACTION_CLASS}
+              >
+                <PlusIcon className="size-4 shrink-0 opacity-70" />
+                <span className="truncate text-sm">New (auto workspace)</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleChooseWorkspace}
+                className={NEW_SESSION_ACTION_CLASS}
+              >
+                <FolderPlusIcon className="size-4 shrink-0 opacity-70" />
+                <span className="truncate text-sm">New (choose workspace)</span>
+              </button>
+              {quickWorkspaces.length > 0 && (
+                <>
+                  <div className="px-3 py-1.5 font-medium text-muted-foreground text-xs">
+                    Quick Workspaces
+                  </div>
+                  {quickWorkspaces.map(({ workspace }) => (
+                    <WorkspaceItem
+                      key={workspace}
+                      workspace={workspace}
+                      onSelect={handleNewInWorkspace}
+                    />
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+        </div>
 
         <div>
           <div className="group flex items-center justify-between px-3 py-1.5 font-semibold text-muted-foreground text-xs uppercase tracking-wider transition-colors hover:text-foreground">

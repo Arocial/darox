@@ -133,8 +133,7 @@ export default function Chat() {
         )}
         {backendStatus === "connected" && tabs.length === 0 && (
           <div className="flex h-full items-center justify-center text-muted-foreground">
-            No sessions open. In the sidebar, expand New Session and select New
-            Chat or Choose Workspace.
+            No sessions open. Use New Session in the sidebar to get started.
           </div>
         )}
       </div>
