@@ -133,8 +133,8 @@ export default function Chat() {
         )}
         {backendStatus === "connected" && tabs.length === 0 && (
           <div className="flex h-full items-center justify-center text-muted-foreground">
-            No agents open. Click &quot;New Chat&quot; or choose a workspace to
-            create one.
+            No sessions open. In the sidebar, expand New Session and select New
+            Chat or Choose Workspace.
           </div>
         )}
       </div>
