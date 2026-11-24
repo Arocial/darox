@@ -2,7 +2,6 @@
 
 import {
   FolderIcon,
-  FolderPlusIcon,
   MessageSquareIcon,
   PlusIcon,
   RotateCwIcon,
@@ -478,7 +477,7 @@ export const AgentTabBar = () => {
                 onClick={handleChooseWorkspace}
                 className={NEW_SESSION_ACTION_CLASS}
               >
-                <FolderPlusIcon className="size-4 shrink-0 opacity-70" />
+                <PlusIcon className="size-4 shrink-0 opacity-70" />
                 <span className="truncate text-sm">New (choose workspace)</span>
               </button>
               {quickWorkspaces.length > 0 && (
