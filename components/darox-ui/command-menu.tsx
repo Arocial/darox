@@ -66,8 +66,7 @@ function useCommandHistory(workspace: string | null, text: string) {
 }
 
 function useSuggestions(
-  command: string | null,
-  search: string,
+  text: string,
   open: boolean,
   sessionPath: string | null,
   apiBase: string,
@@ -76,8 +75,20 @@ function useSuggestions(
   const [loading, setLoading] = useState(false);
   const emptyPrefix = useRef(new SuggestionEmptyPrefix());
 
+  // Derive command/search synchronously from text
+  const { command, search } = useMemo(() => {
+    if (text.startsWith("/")) {
+      const parts = text.split(" ");
+      if (parts.length > 1) {
+        return { command: parts[0], search: parts.slice(1).join(" ") };
+      }
+      return { command: null, search: text.slice(1) };
+    }
+    return { command: null, search: text };
+  }, [text]);
+
   useEffect(() => {
-    if (!open || !sessionPath || (!command && !search)) {
+    if (!open || !sessionPath || !text) {
       emptyPrefix.current.reset();
       setSuggestions([]);
       setLoading(false);
@@ -119,7 +130,8 @@ function useSuggestions(
           if (controller.signal.aborted) return;
           const items = data.items || [];
           setSuggestions(items);
-          if (Array.isArray(data.items) && items.length === 0) {
+          // An empty prefix would suppress every subsequent query in this scope.
+          if (query && Array.isArray(data.items) && items.length === 0) {
             emptyPrefix.current.recordEmpty(query);
           }
         } else {
@@ -140,9 +152,9 @@ function useSuggestions(
       clearTimeout(debounce);
       controller.abort();
     };
-  }, [command, search, open, sessionPath, apiBase]);
+  }, [text, command, search, open, sessionPath, apiBase]);
 
-  return { suggestions, loading };
+  return { command, suggestions, loading };
 }
 
 const SuggestionItemRenderer: FC<{
@@ -179,18 +191,6 @@ export const ComposerWithCommandMenu: FC<{
   const [selectedValue, setSelectedValue] = useState(UNSELECTED_VALUE);
   const justSelected = useRef(false);
 
-  // Derive command/search synchronously from text
-  const { command, search } = useMemo(() => {
-    if (text.startsWith("/")) {
-      const parts = text.split(" ");
-      if (parts.length > 1) {
-        return { command: parts[0], search: parts.slice(1).join(" ") };
-      }
-      return { command: null, search: text.slice(1) };
-    }
-    return { command: null, search: text };
-  }, [text]);
-
   const historySuggestions = useCommandHistory(workspace, text);
 
   // Decide whether the menu should be open based on text
@@ -206,9 +206,8 @@ export const ComposerWithCommandMenu: FC<{
     setSelectedValue(UNSELECTED_VALUE);
   }, [text]);
 
-  const { suggestions, loading } = useSuggestions(
-    command,
-    search,
+  const { command, suggestions, loading } = useSuggestions(
+    text,
     open,
     sessionPath,
     apiBase,

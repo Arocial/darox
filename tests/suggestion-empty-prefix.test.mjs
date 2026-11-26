@@ -32,6 +32,7 @@ function harness() {
     "useState",
     "useRef",
     "useEffect",
+    "useMemo",
     "daroxFetch",
     "setTimeout",
     "clearTimeout",
@@ -58,6 +59,7 @@ function harness() {
     (effect) => {
       cleanup = effect();
     },
+    (calculate) => calculate(),
     (url, options) =>
       new Promise((resolve, reject) => {
         requests.push({ url, options, resolve, reject });
@@ -89,7 +91,12 @@ function harness() {
       cleanup?.();
       stateIndex = 0;
       refIndex = 0;
-      runHook(command, search, open, `${agent}/${node}`, base);
+      runHook(
+        command ? `${command} ${search}` : search,
+        open,
+        `${agent}/${node}`,
+        base,
+      );
     },
     fire() {
       const callback = timer;
@@ -134,6 +141,35 @@ test("query parsing preserves argument position and preceding text", () => {
     query: "hello world",
     argumentPrefix: "hello ",
   });
+});
+
+test("a bare slash requests all commands, unlike an empty composer", async () => {
+  const h = harness();
+  h.render("");
+  await h.fire();
+  assert.equal(h.requests.length, 0);
+
+  h.render("/");
+  const pending = h.fire();
+  assert.equal(h.requests.length, 1);
+  const params = new URL(h.requests[0].url).searchParams;
+  assert.equal(params.has("command"), false);
+  assert.equal(params.has("q"), false);
+  h.requests[0].resolve(response([item]));
+  await pending;
+  assert.deepEqual(h.states, [[item], false]);
+});
+
+test("an empty command list does not suppress a typed command prefix", async () => {
+  const h = harness();
+  await empty(h, "/");
+  h.render("/mo");
+  const pending = h.fire();
+  assert.equal(h.requests.length, 2);
+  assert.equal(new URL(h.requests[1].url).searchParams.get("q"), "mo");
+  h.requests[1].resolve(response([item]));
+  await pending;
+  assert.deepEqual(h.states, [[item], false]);
 });
 
 test("hook skips requests after empty results and resumes after backspace", async () => {
