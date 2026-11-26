@@ -1,4 +1,17 @@
 import type { ChatTransport, UIMessage, UIMessageChunk } from "ai";
+import {
+  type CommandDataPart,
+  type CommandInputItem,
+  type CommandState,
+  type CompactionMarkerItem,
+  type CompactionState,
+  createCommandDataPart,
+  createCompactionDataPart,
+  foldStateTimeline,
+  isInlineDataChunk,
+  parseCompactionState,
+  type StateTimelineEntry,
+} from "@/components/darox-ui/inline-timeline-parts";
 import { ticketedWsUrl } from "@/lib/api";
 import { getBackendAuthToken } from "@/lib/backend-auth";
 import { createUuid } from "@/lib/id";
@@ -23,30 +36,13 @@ export type SessionState = {
   timeline: StateTimelineEntry[];
   history: UIMessage[];
   commands: CommandState[];
+  commandInputs: CommandInputItem[];
+  compactionMarkers: CompactionMarkerItem[];
   model: string | null;
   busy: boolean;
 };
 
-export type StateTimelineEntry =
-  | { type: "message"; message: UIMessage }
-  | ({ type: "command" } & CommandState)
-  | CompactionState;
-
-export type CompactionState = {
-  type: "compaction";
-  event_id: string;
-  trigger: "manual" | "token_threshold" | "tool_request";
-  llm_context_id: string;
-  timestamp: string;
-};
-
-export type CommandState = {
-  input_id: string;
-  command: unknown;
-  status: string;
-  output?: string;
-  error?: string;
-};
+export type { CommandState, CompactionState, StateTimelineEntry };
 
 export type StateListener = (state: SessionState) => void;
 
@@ -62,6 +58,7 @@ type AssistantSegment = {
   type: "assistant";
   chunks: UIMessageChunk[];
   sealed: boolean;
+  hasOutput: boolean;
   controller: ReadableStreamDefaultController<UIMessageChunk> | null;
 };
 
@@ -93,6 +90,9 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
   private timelineListeners = new Set<() => void>();
   private incomingSegment: AssistantSegment | null = null;
   private activeSegment: AssistantSegment | null = null;
+  private inlineCommandSegments = new Map<string, AssistantSegment>();
+  private inlineCommandClientIds = new Map<string, string>();
+  private topLevelCommandIds = new Set<string>();
   private sdkReplyId: string | null = null;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private commandCompletions = new Map<
@@ -296,11 +296,12 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     });
   }
 
-  private newSegment(): AssistantSegment {
+  private newSegment(hasOutput = false): AssistantSegment {
     const segment: AssistantSegment = {
       type: "assistant",
       chunks: [],
       sealed: false,
+      hasOutput,
       controller: null,
     };
     this.incomingSegment = segment;
@@ -311,6 +312,9 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
   private enqueue(chunk: UIMessageChunk) {
     const fresh = this.incomingSegment === null;
     const segment = this.incomingSegment ?? this.newSegment();
+    if (!isInlineDataChunk(chunk)) {
+      segment.hasOutput = true;
+    }
     const previous = segment.chunks.at(-1);
     if (
       previous &&
@@ -327,6 +331,19 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
       previous.toolCallId === chunk.toolCallId
     ) {
       previous.inputTextDelta += chunk.inputTextDelta;
+    } else if (
+      chunk.type === "data-command" &&
+      "id" in chunk &&
+      typeof chunk.id === "string"
+    ) {
+      const existingIndex = segment.chunks.findIndex(
+        (candidate) =>
+          candidate.type === "data-command" &&
+          "id" in candidate &&
+          candidate.id === chunk.id,
+      );
+      if (existingIndex === -1) segment.chunks.push(chunk);
+      else segment.chunks[existingIndex] = chunk;
     } else {
       segment.chunks.push(chunk);
     }
@@ -346,6 +363,32 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
       this.sealSegment();
     }
     if (fresh) this.notifyTimelineReady();
+  }
+
+  private updateUnclaimedInlineCommand(
+    segment: AssistantSegment,
+    chunk: CommandDataPart,
+  ): boolean {
+    if (segment.controller || !this.timeline.includes(segment)) return false;
+    const existingIndex = segment.chunks.findIndex(
+      (candidate) =>
+        candidate.type === "data-command" &&
+        "id" in candidate &&
+        candidate.id === chunk.id,
+    );
+    if (existingIndex === -1) return false;
+    segment.chunks[existingIndex] = chunk;
+    return true;
+  }
+
+  private dispatchCommand(command: BackendCommand) {
+    if (this.commandListeners.size === 0) {
+      this.pendingCommands.push(command);
+      return;
+    }
+    this.commandListeners.forEach((listener) => {
+      listener(command);
+    });
   }
 
   private clearFlushTimer() {
@@ -412,6 +455,9 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
     const segment = this.activeSegment;
     this.activeSegment = null;
     this.incomingSegment = null;
+    this.inlineCommandSegments.clear();
+    this.inlineCommandClientIds.clear();
+    this.topLevelCommandIds.clear();
     this.timeline = [];
     this.sdkReplyId = null;
     if (segment?.controller) {
@@ -474,7 +520,7 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
         }
       } else if (msg.type === "cmd-client-input") {
         const payload = command.payload as
-          | { type?: unknown; status?: unknown }
+          | { type?: unknown; status?: unknown; command?: unknown }
           | undefined;
         if (payload?.type === "message" && payload.status === "started") {
           // Edit/reload use sendMessages; the SDK already inserted that user message.
@@ -490,15 +536,93 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
           // Let the SDK wait for output only after it has inserted this input.
           if (this.latestState?.busy) this.newSegment();
           this.notifyTimelineReady();
+        } else if (
+          payload?.type === "command" &&
+          payload.status === "accepted" &&
+          typeof command.input_id === "string"
+        ) {
+          const inputId = command.input_id;
+          const clientMessageId =
+            typeof command.client_message_id === "string"
+              ? command.client_message_id
+              : undefined;
+          if (this.incomingSegment?.hasOutput) {
+            this.inlineCommandSegments.set(inputId, this.incomingSegment);
+            if (clientMessageId !== undefined) {
+              this.inlineCommandClientIds.set(inputId, clientMessageId);
+            }
+            this.enqueue(
+              createCommandDataPart({
+                inputId,
+                clientMessageId,
+                command: payload.command,
+                status: "accepted",
+              }),
+            );
+            this.dispatchCommand({ ...command, inline: true });
+            return;
+          }
+          this.topLevelCommandIds.add(inputId);
+        }
+      } else if (msg.type === "cmd-command-completed") {
+        const input = command.input as
+          | { input_id?: unknown; payload?: { command?: unknown } }
+          | undefined;
+        const inputId = input?.input_id;
+        if (typeof inputId === "string") {
+          const inlineSegment = this.inlineCommandSegments.get(inputId);
+          const clientMessageId = this.inlineCommandClientIds.get(inputId);
+          const completedData = {
+            inputId,
+            clientMessageId,
+            command: input?.payload?.command,
+            status:
+              typeof command.status === "string" ? command.status : "error",
+            output:
+              typeof command.output === "string" ? command.output : undefined,
+            error:
+              typeof command.error === "string" ? command.error : undefined,
+          };
+          if (inlineSegment) {
+            this.inlineCommandSegments.delete(inputId);
+            this.inlineCommandClientIds.delete(inputId);
+            const chunk = createCommandDataPart(completedData);
+            if (inlineSegment === this.incomingSegment) {
+              this.enqueue(chunk);
+              this.dispatchCommand({ ...command, inline: true });
+              return;
+            }
+            if (this.updateUnclaimedInlineCommand(inlineSegment, chunk)) {
+              this.dispatchCommand({ ...command, inline: true });
+              return;
+            }
+            this.dispatchCommand({ ...command, inlineUpdate: true });
+            return;
+          }
+          if (this.topLevelCommandIds.has(inputId)) {
+            this.topLevelCommandIds.delete(inputId);
+          } else if (this.incomingSegment?.hasOutput) {
+            this.enqueue(createCommandDataPart(completedData));
+            this.dispatchCommand({ ...command, inline: true });
+            return;
+          }
+        }
+      } else if (msg.type === "compaction") {
+        const compaction = parseCompactionState(command);
+        if (compaction && this.incomingSegment?.hasOutput) {
+          this.enqueue(
+            createCompactionDataPart({
+              event_id: compaction.event_id,
+              trigger: compaction.trigger,
+              llm_context_id: compaction.llm_context_id,
+              timestamp: compaction.timestamp,
+            }),
+          );
+          this.dispatchCommand({ ...command, inline: true });
+          return;
         }
       }
-      if (this.commandListeners.size === 0) {
-        this.pendingCommands.push(command);
-        return;
-      }
-      this.commandListeners.forEach((listener) => {
-        listener(command);
-      });
+      this.dispatchCommand(command);
       return;
     }
 
@@ -512,29 +636,28 @@ export class WebSocketChatTransport<UI_MESSAGE extends UIMessage>
         const timeline = Array.isArray(frame.history)
           ? (frame.history as StateTimelineEntry[])
           : [];
+        const busy = frame.busy === true;
+        const folded = foldStateTimeline(timeline, { busy });
         const state: SessionState = {
           timeline,
-          history: timeline
-            .filter(
-              (
-                entry,
-              ): entry is Extract<StateTimelineEntry, { type: "message" }> =>
-                entry.type === "message",
-            )
-            .map((entry) => entry.message),
+          history: folded.history,
           commands: timeline.filter(
             (
               entry,
             ): entry is Extract<StateTimelineEntry, { type: "command" }> =>
               entry.type === "command",
           ),
+          commandInputs: folded.commandInputs,
+          compactionMarkers: folded.compactionMarkers,
           model: typeof frame.model === "string" ? frame.model : null,
-          busy: frame.busy === true,
+          busy,
         };
         this.resetTimeline();
         this.pendingCommands = [];
         this.latestState = state;
-        if (state.busy) this.newSegment();
+        if (state.busy) {
+          this.newSegment(state.history.at(-1)?.role === "assistant");
+        }
         this.modelListeners.forEach((listener) => {
           listener(state.model);
         });

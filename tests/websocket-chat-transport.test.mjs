@@ -978,3 +978,240 @@ test("an unload close is terminal for that transport, including during initial c
   assert.deepEqual((await reopened.waitForState()).history, []);
   assert.equal(sockets.length, 2);
 });
+
+test("live mid-reply compaction and commands embed inline in chronological order", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t);
+  const commands = [];
+  t.after(transport.onCommand((cmd) => commands.push(cmd)));
+
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  const input = emitUser(socket, "question");
+  assert.deepEqual(transport.takeUserBoundary().payload.message, input);
+  chat.messages = [input];
+
+  const reading = chat.resumeStream();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  socket.emit({ type: "start", messageId: "assistant:question" });
+  emitText(socket, "t1", "before");
+  socket.emit({
+    type: "compaction",
+    event_id: "comp-1",
+    trigger: "token_threshold",
+    llm_context_id: "ctx-2",
+    timestamp: "2026-09-07T12:30:00+00:00",
+  });
+  socket.emit({
+    type: "cmd-client-input",
+    input_id: "cmd-1",
+    client_message_id: "local-cmd-1",
+    payload: { type: "command", status: "accepted", command: "/info" },
+  });
+  socket.emit({
+    type: "cmd-command-completed",
+    input: { input_id: "cmd-1", payload: { command: "/info" } },
+    status: "handled",
+    output: "details",
+  });
+  emitText(socket, "t2", "after");
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  await reading;
+
+  assert.equal(chat.error, undefined);
+  assert.equal(chat.messages.length, 2);
+  const reply = chat.messages[1];
+  assert.deepEqual(
+    reply.parts.map((part) => part.type),
+    ["text", "data-compaction", "data-command", "text"],
+  );
+  assert.equal(reply.parts[0].text, "before");
+  assert.equal(reply.parts[1].id, "comp-1");
+  assert.equal(reply.parts[2].id, "cmd-1");
+  assert.equal(reply.parts[2].data.status, "handled");
+  assert.equal(reply.parts[2].data.output, "details");
+  assert.equal(reply.parts[2].data.clientMessageId, "local-cmd-1");
+  assert.equal(reply.parts[3].text, "after");
+
+  const acceptedCmd = commands.find(
+    (cmd) => cmd.type === "cmd-client-input" && cmd.input_id === "cmd-1",
+  );
+  assert.equal(acceptedCmd?.inline, true);
+  assert.equal(acceptedCmd?.client_message_id, "local-cmd-1");
+  const completedCmd = commands.find(
+    (cmd) => cmd.type === "cmd-command-completed",
+  );
+  assert.equal(completedCmd?.inline, true);
+  const compactionCmd = commands.find((cmd) => cmd.type === "compaction");
+  assert.equal(compactionCmd?.inline, true);
+});
+
+test("command accepted before assistant output stays top-level even if completed mid-reply", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t);
+  const commands = [];
+  t.after(transport.onCommand((cmd) => commands.push(cmd)));
+
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  const input = emitUser(socket, "question");
+  assert.deepEqual(transport.takeUserBoundary().payload.message, input);
+  chat.messages = [input];
+  const reading = chat.resumeStream();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Accepted while waiting before any assistant output has arrived.
+  socket.emit({
+    type: "cmd-client-input",
+    input_id: "cmd-pre",
+    payload: { type: "command", status: "accepted", command: "/info" },
+  });
+  emitText(socket, "t1", "reply");
+  socket.emit({
+    type: "cmd-command-completed",
+    input: { input_id: "cmd-pre", payload: { command: "/info" } },
+    status: "handled",
+    output: "ok",
+  });
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  await reading;
+
+  assert.deepEqual(
+    chat.messages[1].parts.map((part) => part.type),
+    ["text"],
+  );
+  const accepted = commands.find(
+    (cmd) => cmd.type === "cmd-client-input" && cmd.input_id === "cmd-pre",
+  );
+  const completed = commands.find(
+    (cmd) => cmd.type === "cmd-command-completed",
+  );
+  assert.equal(accepted?.inline, undefined);
+  assert.equal(completed?.inline, undefined);
+  assert.equal(completed?.inlineUpdate, undefined);
+});
+
+test("inline command completing after turn finishes emits inlineUpdate and unclaimed sealed segments update in place", async (t) => {
+  const { transport, socket, chat } = await openTimeline(t);
+  const commands = [];
+  t.after(transport.onCommand((cmd) => commands.push(cmd)));
+
+  // Case 1: claimed segment seals before command completes -> inlineUpdate
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  const input1 = emitUser(socket, "q1");
+  assert.deepEqual(transport.takeUserBoundary().payload.message, input1);
+  chat.messages = [input1];
+  const reading1 = chat.resumeStream();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  emitText(socket, "t1", "ans1");
+  socket.emit({
+    type: "cmd-client-input",
+    input_id: "cmd-slow",
+    payload: { type: "command", status: "accepted", command: "/slow" },
+  });
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  await reading1;
+
+  assert.equal(chat.messages[1].parts[1].type, "data-command");
+  assert.equal(chat.messages[1].parts[1].data.status, "accepted");
+
+  socket.emit({
+    type: "cmd-command-completed",
+    input: { input_id: "cmd-slow", payload: { command: "/slow" } },
+    status: "handled",
+    output: "late",
+  });
+  const lateUpdate = commands.find(
+    (cmd) =>
+      cmd.type === "cmd-command-completed" &&
+      cmd.input?.input_id === "cmd-slow",
+  );
+  assert.equal(lateUpdate?.inlineUpdate, true);
+
+  // Case 2: unclaimed sealed segment updates its buffered data-command chunk in place
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  const input2 = emitUser(socket, "q2");
+  emitText(socket, "t2", "ans2");
+  socket.emit({
+    type: "cmd-client-input",
+    input_id: "cmd-buffered",
+    payload: { type: "command", status: "accepted", command: "/buf" },
+  });
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  socket.emit({
+    type: "cmd-command-completed",
+    input: { input_id: "cmd-buffered", payload: { command: "/buf" } },
+    status: "handled",
+    output: "buffered-done",
+  });
+
+  assert.deepEqual(transport.takeUserBoundary().payload.message, input2);
+  chat.messages = [...chat.messages, input2];
+  await chat.resumeStream();
+  const reply2 = chat.messages.at(-1);
+  assert.equal(reply2.parts[1].type, "data-command");
+  assert.equal(reply2.parts[1].data.status, "handled");
+  assert.equal(reply2.parts[1].data.output, "buffered-done");
+});
+
+test("mid-turn busy reconnect preserves inline order across folded snapshot and live continuation", async (t) => {
+  const initialSnapshot = {
+    type: "state",
+    busy: true,
+    history: [
+      {
+        type: "message",
+        message: {
+          id: "u1",
+          role: "user",
+          parts: [{ type: "text", text: "go", state: "done" }],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          id: "assistant:u1",
+          role: "assistant",
+          parts: [{ type: "text", text: "part 1", state: "done" }],
+        },
+      },
+      {
+        type: "compaction",
+        event_id: "comp-1",
+        trigger: "token_threshold",
+        llm_context_id: "ctx-2",
+        timestamp: "2026-09-07T12:30:00+00:00",
+      },
+    ],
+  };
+  const { transport, socket, chat } = await openTimeline(t, {
+    snapshots: [initialSnapshot],
+  });
+  const state = await transport.waitForState();
+  chat.messages = state.history;
+  assert.equal(state.compactionMarkers.length, 0);
+
+  const reading = chat.resumeStream();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  socket.emit({
+    type: "cmd-client-input",
+    input_id: "cmd-after-reconnect",
+    payload: { type: "command", status: "accepted", command: "/info" },
+  });
+  socket.emit({
+    type: "cmd-command-completed",
+    input: { input_id: "cmd-after-reconnect", payload: { command: "/info" } },
+    status: "handled",
+    output: "ok",
+  });
+  emitText(socket, "t2", "part 2");
+  socket.emit({ type: "cmd-turn-state", busy: false });
+  await reading;
+
+  assert.equal(chat.messages.length, 2);
+  assert.deepEqual(
+    chat.messages[1].parts.map((part) => part.type),
+    ["text", "data-compaction", "data-command", "text"],
+  );
+  assert.equal(chat.messages[1].parts[0].text, "part 1");
+  assert.equal(chat.messages[1].parts[3].text, "part 2");
+});

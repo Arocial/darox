@@ -1,11 +1,9 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import type { CompactionState } from "@/components/darox-ui/websocket-chat-transport";
+import type { CompactionMarkerItem } from "@/components/darox-ui/inline-timeline-parts";
 
-export type CompactionMarkerItem = CompactionState & {
-  beforeMessageIndex: number;
-};
+export type { CompactionMarkerItem };
 
 export const CompactionMarkersContext = createContext<CompactionMarkerItem[]>(
   [],

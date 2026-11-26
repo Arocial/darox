@@ -1,16 +1,9 @@
 "use client";
 
 import { createContext, useContext } from "react";
+import type { CommandInputItem } from "@/components/darox-ui/inline-timeline-parts";
 
-export type CommandInputItem = {
-  inputId: string;
-  clientMessageId?: string;
-  beforeMessageIndex: number;
-  command: unknown;
-  status: "accepted" | string;
-  output?: string;
-  error?: string;
-};
+export type { CommandInputItem };
 
 export const CommandInputsContext = createContext<CommandInputItem[]>([]);
 

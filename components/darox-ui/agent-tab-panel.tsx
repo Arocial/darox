@@ -59,6 +59,11 @@ import {
   CompactionMarkersContext,
   type CompactionMarkerItem,
 } from "@/components/darox-ui/compaction-marker-context";
+import { InlineTimelineDataUIs } from "@/components/darox-ui/inline-timeline-data-uis";
+import {
+  parseCompactionState,
+  updateInlineCommandInMessages,
+} from "@/components/darox-ui/inline-timeline-parts";
 
 function getClientMessageId(message: UIMessage): string | undefined {
   if (message.role !== "user") return undefined;
@@ -354,27 +359,8 @@ function AgentChat({
           snapshotCallbacksRef.current.applyBusyState(state.busy);
           // Record timeline markers before commands from the new connection
           // can update them. Only history waits for the old SDK drain.
-          let messageIndex = 0;
-          const commands: CommandInputItem[] = [];
-          const compactions: CompactionMarkerItem[] = [];
-          for (const entry of state.timeline) {
-            if (entry.type === "message") {
-              messageIndex += 1;
-            } else if (entry.type === "command") {
-              commands.push({
-                inputId: entry.input_id,
-                beforeMessageIndex: messageIndex,
-                command: entry.command,
-                status: entry.status,
-                output: entry.output,
-                error: entry.error,
-              });
-            } else if (entry.type === "compaction") {
-              compactions.push({ ...entry, beforeMessageIndex: messageIndex });
-            }
-          }
-          setCommandInputs(commands);
-          setCompactionMarkers(compactions);
+          setCommandInputs(state.commandInputs);
+          setCompactionMarkers(state.compactionMarkers);
         },
         currentDrain: () => resumePromiseRef.current,
         replaceHistory: (state) =>
@@ -408,6 +394,7 @@ function AgentChat({
           current.filter((item) => item.clientMessageId !== clientMessageId),
         );
       }
+      if (cmd.inline === true) return;
       if (
         payload?.type === "command" &&
         payload.status === "accepted" &&
@@ -430,6 +417,7 @@ function AgentChat({
         return;
       }
     } else if (cmd.type === "cmd-command-completed") {
+      if (cmd.inline === true) return;
       const input = cmd.input as
         | {
             input_id?: unknown;
@@ -438,16 +426,34 @@ function AgentChat({
         | undefined;
       const inputId = input?.input_id;
       if (typeof inputId !== "string") return;
+      const completedData = {
+        inputId,
+        command: input?.payload?.command,
+        status: typeof cmd.status === "string" ? cmd.status : "error",
+        output: typeof cmd.output === "string" ? cmd.output : undefined,
+        error: typeof cmd.error === "string" ? cmd.error : undefined,
+      };
+      if (cmd.inlineUpdate === true) {
+        const applyInlineUpdate = () => {
+          chat.setMessages((current) => {
+            const { messages, updated } = updateInlineCommandInMessages(
+              current,
+              completedData,
+            );
+            return updated ? messages : current;
+          });
+        };
+        const drain = resumePromiseRef.current;
+        if (drain) void drain.then(applyInlineUpdate, applyInlineUpdate);
+        else applyInlineUpdate();
+        return;
+      }
       setCommandInputs((current) => {
         const existing = current.find((item) => item.inputId === inputId);
         const completed: CommandInputItem = {
-          inputId,
+          ...completedData,
           clientMessageId: existing?.clientMessageId,
           beforeMessageIndex: chat.messages.length,
-          command: input?.payload?.command,
-          status: typeof cmd.status === "string" ? cmd.status : "error",
-          output: typeof cmd.output === "string" ? cmd.output : undefined,
-          error: typeof cmd.error === "string" ? cmd.error : undefined,
         };
         const found = existing !== undefined;
         return found
@@ -462,31 +468,17 @@ function AgentChat({
           : [...current, completed];
       });
     } else if (cmd.type === "compaction") {
-      const eventId = cmd.event_id;
-      const trigger = cmd.trigger;
-      const llmContextId = cmd.llm_context_id;
-      const timestamp = cmd.timestamp;
-      if (
-        typeof eventId !== "string" ||
-        (trigger !== "manual" &&
-          trigger !== "token_threshold" &&
-          trigger !== "tool_request") ||
-        typeof llmContextId !== "string" ||
-        typeof timestamp !== "string"
-      )
-        return;
+      if (cmd.inline === true) return;
+      const compaction = parseCompactionState(cmd);
+      if (!compaction) return;
       setCompactionMarkers((current) => {
-        if (current.some((marker) => marker.event_id === eventId)) {
+        if (current.some((marker) => marker.event_id === compaction.event_id)) {
           return current;
         }
         return [
           ...current,
           {
-            type: "compaction",
-            event_id: eventId,
-            trigger,
-            llm_context_id: llmContextId,
-            timestamp,
+            ...compaction,
             beforeMessageIndex: chat.messages.length,
           },
         ];
@@ -534,6 +526,7 @@ function AgentChat({
                   <CompactionMarkersContext.Provider value={compactionMarkers}>
                     <CommandInputsContext.Provider value={commandInputs}>
                       <AssistantRuntimeProvider runtime={runtime}>
+                        <InlineTimelineDataUIs />
                         <div
                           className="flex h-full flex-col"
                           onMouseDown={() =>
