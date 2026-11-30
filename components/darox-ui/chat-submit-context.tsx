@@ -2,18 +2,20 @@
 
 import { createContext, useContext } from "react";
 import type { UIMessage } from "ai";
+import type { PendingUserMessage } from "./pending-user-messages";
 
 export type SubmitUserMessage = (message: UIMessage) => Promise<void>;
 
-export type PendingUserMessage = {
-  clientMessageId: string;
-  message: UIMessage;
+export const ChatSubmitContext = createContext<SubmitUserMessage | null>(null);
+type PendingUserMessages = {
+  messages: PendingUserMessage[];
+  dismiss: (clientMessageId: string) => void;
 };
 
-export const ChatSubmitContext = createContext<SubmitUserMessage | null>(null);
-export const PendingUserMessagesContext = createContext<PendingUserMessage[]>(
-  [],
-);
+export const PendingUserMessagesContext = createContext<PendingUserMessages>({
+  messages: [],
+  dismiss: () => {},
+});
 
 export function useChatSubmit(): SubmitUserMessage {
   const submit = useContext(ChatSubmitContext);
@@ -21,6 +23,6 @@ export function useChatSubmit(): SubmitUserMessage {
   return submit;
 }
 
-export function usePendingUserMessages(): PendingUserMessage[] {
+export function usePendingUserMessages(): PendingUserMessages {
   return useContext(PendingUserMessagesContext);
 }

@@ -6,6 +6,7 @@ import {
   getAcknowledgedInputClientId,
   getStartedUserEcho,
 } from "../components/darox-ui/chat-input-ack.ts";
+import { updatePendingUserMessages } from "../components/darox-ui/pending-user-messages.ts";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -785,6 +786,61 @@ test("the identity-scoped chat transport acknowledges its submitted input before
   assert.equal(transport.takeUserBoundary(), undefined);
   assert.deepEqual((await transport.waitForState()).history, [message]);
   assert.deepEqual(pendingIds, ["another-input"]);
+});
+
+test("a reconnect does not confirm or resend an input whose live acknowledgement was lost", async (t) => {
+  const connection = await openTimeline(t);
+  const { transport, socket } = connection;
+  const clientMessageId = "local-input";
+  const reply = {
+    id: clientMessageId,
+    role: "user",
+    parts: [{ type: "text", text: "queued question" }],
+    metadata: {
+      custom: { chatInputEventResult: { client_message_id: clientMessageId } },
+    },
+  };
+  let pending = updatePendingUserMessages([], {
+    type: "submit",
+    item: { clientMessageId, message: reply, confirmationDeadline: 60_000 },
+  });
+  t.after(
+    transport.onDisconnect(() => {
+      pending = updatePendingUserMessages(pending, { type: "unconfirm" });
+    }),
+  );
+  t.after(
+    transport.onCommand((command) => {
+      const acknowledgedId = getAcknowledgedInputClientId(command);
+      if (acknowledgedId !== undefined) {
+        pending = updatePendingUserMessages(pending, {
+          type: "remove",
+          clientMessageId: acknowledgedId,
+        });
+      }
+    }),
+  );
+
+  socket.emit({ type: "cmd-turn-state", busy: true });
+  await transport.sendUserInput(reply);
+  assert.deepEqual(socket.sent, [{ reply }]);
+  socket.close();
+  assert.equal(pending[0].confirmationDeadline, null);
+
+  await transport.waitForState();
+  assert.notEqual(connection.socket, socket);
+  connection.socket.emit({
+    type: "cmd-client-input",
+    input_id: "server-id",
+    payload: {
+      type: "message",
+      status: "started",
+      message: { id: "server-id", role: "user", parts: reply.parts },
+    },
+  });
+  assert.equal(pending[0].message, reply);
+  assert.equal(pending[0].confirmationDeadline, null);
+  assert.deepEqual(connection.socket.sent, []);
 });
 
 test("an SDK edit or reload keeps reading after its own user echo", async (t) => {

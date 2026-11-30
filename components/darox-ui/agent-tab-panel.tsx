@@ -1,5 +1,12 @@
 "use client";
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import {
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+  useCallback,
+  useReducer,
+} from "react";
 import { Chat, useChat } from "@ai-sdk/react";
 import { toast } from "sonner";
 import { useAISDKRuntime } from "@assistant-ui/react-ai-sdk";
@@ -44,8 +51,11 @@ import { useBackendCommands } from "@/hooks/use-backend-commands";
 import {
   ChatSubmitContext,
   PendingUserMessagesContext,
-  type PendingUserMessage,
 } from "@/components/darox-ui/chat-submit-context";
+import {
+  updatePendingUserMessages,
+  USER_INPUT_CONFIRMATION_TIMEOUT_MS,
+} from "@/components/darox-ui/pending-user-messages";
 import type { UIMessage } from "ai";
 import {
   CommandInputsContext,
@@ -207,9 +217,29 @@ function AgentChat({
   const [subscribeToSnapshots] = useState(() =>
     createChatSnapshotTracker(initialState, sdkChat),
   );
-  const [pendingUserMessages, setPendingUserMessages] = useState<
-    PendingUserMessage[]
-  >([]);
+  const [pendingUserMessages, updatePending] = useReducer(
+    updatePendingUserMessages,
+    [],
+  );
+  const confirmationDeadline = pendingUserMessages.find(
+    (item) => item.confirmationDeadline !== null,
+  )?.confirmationDeadline;
+  useEffect(() => {
+    if (confirmationDeadline == null) return;
+    const timer = setTimeout(
+      () =>
+        updatePending({
+          type: "unconfirm",
+          through: Math.max(confirmationDeadline, performance.now()),
+        }),
+      Math.ceil(confirmationDeadline - performance.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [confirmationDeadline]);
+  useEffect(
+    () => transport.onDisconnect(() => updatePending({ type: "unconfirm" })),
+    [transport],
+  );
   const [commandInputs, setCommandInputs] = useState<CommandInputItem[]>([]);
   const [compactionMarkers, setCompactionMarkers] = useState<
     CompactionMarkerItem[]
@@ -356,6 +386,8 @@ function AgentChat({
     () =>
       subscribeToSnapshots(transport, {
         prepare: (state) => {
+          // Replay cannot correlate inputs from a previous socket.
+          updatePending({ type: "unconfirm" });
           snapshotCallbacksRef.current.applyBusyState(state.busy);
           // Record timeline markers before commands from the new connection
           // can update them. Only history waits for the old SDK drain.
@@ -377,7 +409,9 @@ function AgentChat({
 
   useBackendCommands(transport, (cmd) => {
     if (cmd.type === "cmd-turn-state") {
-      applyBusyState(cmd.busy === true);
+      const busy = cmd.busy === true;
+      if (cmd.busy === false) updatePending({ type: "unconfirm" });
+      applyBusyState(busy);
     } else if (cmd.type === "cmd-client-input") {
       const payload = cmd.payload as
         | {
@@ -390,9 +424,7 @@ function AgentChat({
       const inputId = cmd.input_id;
       // A snapshot can replace the ordered boundary before the SDK drains it.
       if (clientMessageId !== undefined) {
-        setPendingUserMessages((current) =>
-          current.filter((item) => item.clientMessageId !== clientMessageId),
-        );
+        updatePending({ type: "remove", clientMessageId });
       }
       if (cmd.inline === true) return;
       if (
@@ -494,24 +526,28 @@ function AgentChat({
       if (clientMessageId === undefined) {
         throw new Error("User message is missing a client message id");
       }
-      setPendingUserMessages((current) => [
-        ...current,
-        { clientMessageId, message },
-      ]);
+      updatePending({
+        type: "submit",
+        item: {
+          clientMessageId,
+          message,
+          confirmationDeadline:
+            performance.now() + USER_INPUT_CONFIRMATION_TIMEOUT_MS,
+        },
+      });
       try {
         await transport.sendUserInput(message);
       } catch (error) {
-        setPendingUserMessages((current) =>
-          current.filter(
-            (pendingMessage) =>
-              pendingMessage.clientMessageId !== clientMessageId,
-          ),
-        );
+        updatePending({ type: "remove", clientMessageId });
         throw error;
       }
     },
     [transport],
   );
+
+  const dismissPendingUserMessage = useCallback((clientMessageId: string) => {
+    updatePending({ type: "remove", clientMessageId });
+  }, []);
 
   return (
     <WorkspaceContext.Provider value={workspace}>
@@ -521,7 +557,10 @@ function AgentChat({
             <AgentStatusContext.Provider value={status}>
               <ChatSubmitContext.Provider value={submitUserMessage}>
                 <PendingUserMessagesContext.Provider
-                  value={pendingUserMessages}
+                  value={{
+                    messages: pendingUserMessages,
+                    dismiss: dismissPendingUserMessage,
+                  }}
                 >
                   <CompactionMarkersContext.Provider value={compactionMarkers}>
                     <CommandInputsContext.Provider value={commandInputs}>

@@ -87,8 +87,14 @@ an open segment mid-part.
 User input remains enabled while a retained turn is busy. The composer sends a
 reply without optimistically appending it or creating another response stream.
 The matching typed `cmd-client-input` lifecycle event clears pending UI on
-receipt, even if a recovery snapshot supersedes the queued user echo. The
-backend's started message payload remains the single source of truth for
+receipt, even if a recovery snapshot supersedes the queued user echo. Normal
+messages are acknowledged only when they start, not when the server queues
+them. On turn end, connection loss, a fresh snapshot, or after 60 seconds
+without a matching acknowledgement, the panel shows “Delivery not confirmed”
+and keeps the local input available to copy or dismiss. This is not a rejection:
+a late acknowledgement can still clear the notice on the same socket. Replay
+lacks the original client ID, so Darox cannot infer delivery from it and does
+not resend automatically. The backend's started message payload remains the single source of truth for
 inserting a user message into the visible timeline: it closes the preceding AI
 SDK assistant segment and starts another on the same WebSocket, while
 `cmd-turn-state busy=false` closes the final segment.

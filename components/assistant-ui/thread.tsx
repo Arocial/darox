@@ -52,7 +52,6 @@ import {
   MoreHorizontalIcon,
   PencilIcon,
   RefreshCwIcon,
-  LoaderCircleIcon,
   SquareIcon,
 } from "lucide-react";
 import {
@@ -69,8 +68,8 @@ import { UserActionBar } from "@/components/darox-ui/user-action-bar";
 import { CopyTextButton } from "@/components/darox-ui/copy-text-button";
 import {
   usePendingUserMessages,
-  type PendingUserMessage,
 } from "@/components/darox-ui/chat-submit-context";
+import type { PendingUserMessage } from "@/components/darox-ui/pending-user-messages";
 import { CommandInputList } from "@/components/darox-ui/command-input-list";
 import { CompactionMarkerList } from "@/components/darox-ui/compaction-marker-list";
 import {
@@ -116,7 +115,7 @@ const isNewChatView = (s: AssistantState) => s.thread.messages.length === 0;
 
 export const Thread: FC<ThreadProps> = ({ components = EMPTY_COMPONENTS }) => {
   const isEmpty = useAuiState(isNewChatView);
-  const pendingMessages = usePendingUserMessages();
+  const { messages: pendingMessages } = usePendingUserMessages();
   const commands = useCommandInputs();
   const compactionMarkers = useCompactionMarkers();
   const messages = useAuiState((state) => state.thread.messages);
@@ -237,20 +236,22 @@ const ThreadRoot: FC<{ isEmpty: boolean }> = ({ isEmpty }) => {
 };
 
 const PendingUserMessages: FC = () => {
-  const messages = usePendingUserMessages();
+  const { messages, dismiss } = usePendingUserMessages();
 
   return messages.map((message) => (
     <PendingUserMessageBubble
       key={message.clientMessageId}
       pendingMessage={message}
+      dismiss={dismiss}
     />
   ));
 };
 
 const PendingUserMessageBubble: FC<{
   pendingMessage: PendingUserMessage;
-}> = ({ pendingMessage }) => {
-  const { message } = pendingMessage;
+  dismiss: (clientMessageId: string) => void;
+}> = ({ pendingMessage, dismiss }) => {
+  const { message, clientMessageId, confirmationDeadline } = pendingMessage;
   const text = message.parts
     .filter((part) => part.type === "text")
     .map((part) => part.text)
@@ -286,8 +287,20 @@ const PendingUserMessageBubble: FC<{
       )}
       <div className="text-muted-foreground col-start-2 flex min-h-5 items-center justify-end gap-1 pt-1 text-xs">
         <CopyTextButton text={text} className="aui-user-action-copy" />
-        <LoaderCircleIcon className="size-3 animate-spin" />
-        Sending…
+        <span role="status">
+          {confirmationDeadline === null
+            ? "Delivery not confirmed"
+            : "Waiting for confirmation…"}
+        </span>
+        {confirmationDeadline === null && (
+          <button
+            type="button"
+            className="ml-1 underline underline-offset-2"
+            onClick={() => dismiss(clientMessageId)}
+          >
+            Dismiss
+          </button>
+        )}
       </div>
     </div>
   );
