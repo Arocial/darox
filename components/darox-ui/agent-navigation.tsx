@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { MenuIcon } from "lucide-react";
 import { AgentTabBar } from "@/components/darox-ui/agent-tab-bar";
 import { useAgentTabs } from "@/components/darox-ui/agent-store";
@@ -16,7 +16,7 @@ import { workspaceDisplayName } from "@/lib/workspace";
 export function AgentNavigation() {
   const [mobile, setMobile] = useState(false);
   const [open, setOpen] = useState(false);
-  const activeId = useAgentTabs((state) => state.activeId);
+  const closeSessions = useCallback(() => setOpen(false), []);
   const activeTab = useAgentTabs((state) =>
     state.tabs.find((tab) => tab.id === state.activeId),
   );
@@ -28,9 +28,6 @@ export function AgentNavigation() {
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-  useEffect(() => {
-    setOpen(false);
-  }, [activeId]);
   if (!mobile) return <AgentTabBar />;
   return (
     <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1">
@@ -50,7 +47,7 @@ export function AgentNavigation() {
         >
           <DialogTitle className="px-4">Sessions and settings</DialogTitle>
           <div className="flex min-h-0 flex-1 overflow-hidden [&>div]:w-full">
-            <AgentTabBar />
+            <AgentTabBar onEnterSession={closeSessions} />
           </div>
         </DialogContent>
       </Dialog>

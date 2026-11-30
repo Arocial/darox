@@ -245,10 +245,12 @@ const WorkspaceItem = ({
 
 const SessionItem = ({
   session,
+  opening,
   onSelect,
   onDelete,
 }: {
   session: SessionSummary;
+  opening: boolean;
   onSelect: (session: SessionSummary) => void;
   onDelete: (e: React.MouseEvent, id: string) => void;
 }) => {
@@ -263,6 +265,7 @@ const SessionItem = ({
   return (
     <button
       onClick={() => onSelect(session)}
+      aria-busy={opening || undefined}
       {...workspacePathHandlers}
       className="workspace-path-row group flex w-full items-start gap-2 border-transparent border-r-2 px-3 py-2 text-left text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
       title={tooltipText}
@@ -284,9 +287,9 @@ const SessionItem = ({
         </div>
         <div className="mt-0.5 flex items-center justify-between gap-2 text-muted-foreground text-xs">
           <span className="flex-1 truncate">
-            {lastMessages && lastMessages.length > 0
-              ? lastMessages[lastMessages.length - 1]
-              : "Empty session"}
+            {opening
+              ? "Opening session…"
+              : lastMessages[lastMessages.length - 1] || "Empty session"}
           </span>
           <span className="shrink-0 text-[10px] opacity-70">
             {formatRelativeTime(session.updated_at)}
@@ -304,7 +307,11 @@ const SessionItem = ({
   );
 };
 
-export const AgentTabBar = () => {
+export const AgentTabBar = ({
+  onEnterSession,
+}: {
+  onEnterSession?: () => void;
+}) => {
   const {
     tabs,
     activeId,
@@ -321,16 +328,35 @@ export const AgentTabBar = () => {
 
   const [showNewSession, setShowNewSession] = useState(true);
   const [showSessions, setShowSessions] = useState(true);
+  const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
+
+  const handleSelectActive = useCallback(
+    (id: string) => {
+      setActiveId(id);
+      if (useAgentTabs.getState().activeId === id) onEnterSession?.();
+    },
+    [setActiveId, onEnterSession],
+  );
+
+  const createAndEnterSession = useCallback(
+    async (workspace: string | null) => {
+      const tab = await createAgent(workspace);
+      if (tab) onEnterSession?.();
+      else if (onEnterSession) toast.error("Failed to create session");
+      return tab;
+    },
+    [createAgent, onEnterSession],
+  );
 
   const handleNewAutoWorkspace = useCallback(async () => {
-    await createAgent(null);
-  }, [createAgent]);
+    await createAndEnterSession(null);
+  }, [createAndEnterSession]);
 
   const handleChooseWorkspace = useCallback(async () => {
     const workspace = await pickDirectory();
     if (!workspace) return;
-    await createAgent(workspace);
-  }, [createAgent]);
+    await createAndEnterSession(workspace);
+  }, [createAndEnterSession]);
 
   const handleClose = useCallback(
     async (e: React.MouseEvent, id: string) => {
@@ -356,26 +382,27 @@ export const AgentTabBar = () => {
   const handleReset = useCallback(
     async (e: React.MouseEvent, id: string, workspace: string | null) => {
       e.stopPropagation();
-      const newTab = await createAgent(workspace);
+      const newTab = await createAndEnterSession(workspace);
       if (newTab && !(await deleteAgent(id))) {
         toast.error("Failed to stop session");
       }
     },
-    [createAgent, deleteAgent],
-  );
-
-  const handleNewInWorkspace = useCallback(
-    async (workspace: string) => {
-      await createAgent(workspace);
-    },
-    [createAgent],
+    [createAndEnterSession, deleteAgent],
   );
 
   const handleOpenSession = useCallback(
     async (session: SessionSummary) => {
-      await openSession(session.id);
+      if (openingSessionId) return;
+      if (onEnterSession) setOpeningSessionId(session.id);
+      try {
+        const tab = await openSession(session.id);
+        if (tab) onEnterSession?.();
+        else if (onEnterSession) toast.error("Failed to open session");
+      } finally {
+        if (onEnterSession) setOpeningSessionId(null);
+      }
     },
-    [openSession],
+    [openSession, onEnterSession, openingSessionId],
   );
 
   const openSessionIds = useMemo(() => new Set(tabs.map((t) => t.id)), [tabs]);
@@ -438,7 +465,7 @@ export const AgentTabBar = () => {
                 session={sessionsById.get(tab.id)}
                 activeId={activeId}
                 completionUnread={completionUnread[tab.id]}
-                onSelect={setActiveId}
+                onSelect={handleSelectActive}
                 onReset={handleReset}
                 onClose={handleClose}
               />
@@ -489,7 +516,7 @@ export const AgentTabBar = () => {
                     <WorkspaceItem
                       key={workspace}
                       workspace={workspace}
-                      onSelect={handleNewInWorkspace}
+                      onSelect={createAndEnterSession}
                     />
                   ))}
                 </>
@@ -534,6 +561,7 @@ export const AgentTabBar = () => {
                   <SessionItem
                     key={session.id}
                     session={session}
+                    opening={openingSessionId === session.id}
                     onSelect={handleOpenSession}
                     onDelete={handleDeleteSession}
                   />
