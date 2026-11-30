@@ -80,6 +80,10 @@ import {
   CommandInputsContext,
   useCommandInputs,
 } from "@/components/darox-ui/command-input-context";
+import {
+  PreservedBusyIndicator,
+  useChatConnection,
+} from "@/components/darox-ui/connection-recovery";
 
 export type ThreadGroupPart = MessagePrimitive.GroupedParts.GroupPart;
 
@@ -115,6 +119,7 @@ const isNewChatView = (s: AssistantState) => s.thread.messages.length === 0;
 
 export const Thread: FC<ThreadProps> = ({ components = EMPTY_COMPONENTS }) => {
   const isEmpty = useAuiState(isNewChatView);
+  const { preservedBusy } = useChatConnection();
   const { messages: pendingMessages } = usePendingUserMessages();
   const commands = useCommandInputs();
   const compactionMarkers = useCompactionMarkers();
@@ -155,7 +160,8 @@ export const Thread: FC<ThreadProps> = ({ components = EMPTY_COMPONENTS }) => {
               isEmpty &&
               pendingMessages.length === 0 &&
               commands.length === 0 &&
-              compactionMarkers.length === 0
+              compactionMarkers.length === 0 &&
+              !preservedBusy
             }
           />
         </CompactionMarkersContext.Provider>
@@ -210,6 +216,7 @@ const ThreadRoot: FC<{ isEmpty: boolean }> = ({ isEmpty }) => {
                 <CompactionMarkerList beforeMessageIndex={messageCount} />
                 <CommandInputList beforeMessageIndex={messageCount} />
                 <PendingUserMessages />
+                <PreservedBusyIndicator />
               </div>
 
               <ThreadPrimitive.ViewportFooter
@@ -484,6 +491,12 @@ const AssistantMessage: FC = () => {
 };
 
 const AssistantActionBar: FC = () => {
+  const { isConnected, lastKnownBusy, preservedBusy } = useChatConnection();
+  const isLast = useAuiState((s) => s.message.isLast);
+  if (isLast && (preservedBusy || (isConnected && lastKnownBusy))) {
+    return null;
+  }
+
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
@@ -500,8 +513,10 @@ const AssistantActionBar: FC = () => {
           </AuiIf>
         </TooltipIconButton>
       </ActionBarPrimitive.Copy>
-      <ActionBarPrimitive.Reload asChild>
-        <TooltipIconButton tooltip="Refresh">
+      <ActionBarPrimitive.Reload disabled={!isConnected} asChild>
+        <TooltipIconButton
+          tooltip={isConnected ? "Refresh" : "Unavailable while disconnected"}
+        >
           <RefreshCwIcon />
         </TooltipIconButton>
       </ActionBarPrimitive.Reload>
@@ -561,6 +576,7 @@ const UserMessage: FC = () => {
 
 
 const EditComposer: FC = () => {
+  const { isConnected } = useChatConnection();
   return (
     <MessagePrimitive.Root
       data-slot="aui_edit-composer-wrapper"
@@ -569,6 +585,7 @@ const EditComposer: FC = () => {
       <ComposerPrimitive.Root className="aui-edit-composer-root border-border/60 dark:border-muted-foreground/15 ms-auto flex w-full max-w-[85%] flex-col rounded-(--composer-radius) border bg-(--composer-bg) shadow-[0_4px_16px_-8px_rgba(0,0,0,0.08),0_1px_2px_rgba(0,0,0,0.04)] dark:shadow-none">
         <ComposerPrimitive.Input
           className="aui-edit-composer-input text-foreground min-h-14 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-base outline-none"
+          submitMode={isConnected ? "enter" : "none"}
           autoFocus
         />
         <div className="aui-edit-composer-footer mx-2.5 mb-2.5 flex items-center gap-1.5 self-end">
@@ -581,7 +598,7 @@ const EditComposer: FC = () => {
               Cancel
             </Button>
           </ComposerPrimitive.Cancel>
-          <ComposerPrimitive.Send asChild>
+          <ComposerPrimitive.Send disabled={!isConnected} asChild>
             <Button size="sm" className="h-8 rounded-full px-3.5">
               Update
             </Button>

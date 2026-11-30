@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { useAISDKRuntime } from "@assistant-ui/react-ai-sdk";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import { Thread } from "@/components/assistant-ui/thread";
-import { ConnectionRecovery } from "@/components/darox-ui/connection-recovery";
+import { ChatConnectionProvider } from "@/components/darox-ui/connection-recovery";
 import {
   useAgentTabs,
   sessionToAgentTab,
@@ -213,6 +213,7 @@ function AgentChat({
 
   const resumePromiseRef = useRef<Promise<void> | null>(null);
   const timelineReadyRef = useRef(false);
+  const [snapshotReady, setSnapshotReady] = useState(initialState !== null);
   const seenClientMessageIdsRef = useRef(new Set<string>());
   const [subscribeToSnapshots] = useState(() =>
     createChatSnapshotTracker(initialState, sdkChat),
@@ -332,10 +333,14 @@ function AgentChat({
   const updateAgent = useAgentTabs((s) => s.updateAgent);
   const isActive = useAgentTabs((s) => s.activeId === agentId);
   const busyRef = useRef(false);
+  const [lastKnownBusy, setLastKnownBusy] = useState(
+    initialState?.busy ?? false,
+  );
 
   useEffect(() => {
     if (status !== "closed") return;
     busyRef.current = false;
+    setLastKnownBusy(false);
     setBusy(agentId, agentName, false);
   }, [status, agentId, agentName, setBusy]);
 
@@ -343,6 +348,7 @@ function AgentChat({
     (busy: boolean) => {
       const turnEnded = busyRef.current && !busy;
       busyRef.current = busy;
+      setLastKnownBusy(busy);
       setBusy(agentId, agentName, busy);
       if (busy) setCompletionUnread(agentId, agentName, false);
       if (!turnEnded || (isActive && document.hasFocus())) return;
@@ -401,6 +407,7 @@ function AgentChat({
           ),
         setReady: (ready) => {
           timelineReadyRef.current = ready;
+          setSnapshotReady(ready);
           if (ready) snapshotCallbacksRef.current.resumeChatStream();
         },
       }),
@@ -565,25 +572,28 @@ function AgentChat({
                   <CompactionMarkersContext.Provider value={compactionMarkers}>
                     <CommandInputsContext.Provider value={commandInputs}>
                       <AssistantRuntimeProvider runtime={runtime}>
-                        <InlineTimelineDataUIs />
-                        <div
-                          className="flex h-full flex-col"
-                          onMouseDown={() =>
-                            isActive && clearCompletionUnread(agentId)
-                          }
-                          onKeyDown={() =>
-                            isActive && clearCompletionUnread(agentId)
-                          }
+                        <ChatConnectionProvider
+                          transport={transport}
+                          active={visible && status !== "closed"}
+                          snapshotReady={snapshotReady}
+                          lastKnownBusy={lastKnownBusy}
+                          resume={resumeChatStream}
                         >
-                          <ConnectionRecovery
-                            transport={transport}
-                            active={visible && status !== "closed"}
-                            resume={resumeChatStream}
-                          />
-                          <div className="min-h-0 flex-1">
-                            <Thread />
+                          <InlineTimelineDataUIs />
+                          <div
+                            className="flex h-full flex-col"
+                            onMouseDown={() =>
+                              isActive && clearCompletionUnread(agentId)
+                            }
+                            onKeyDown={() =>
+                              isActive && clearCompletionUnread(agentId)
+                            }
+                          >
+                            <div className="min-h-0 flex-1">
+                              <Thread />
+                            </div>
                           </div>
-                        </div>
+                        </ChatConnectionProvider>
                       </AssistantRuntimeProvider>
                     </CommandInputsContext.Provider>
                   </CompactionMarkersContext.Provider>

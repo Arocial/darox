@@ -143,11 +143,7 @@ tree and remain usable. WebSocket close code `4005` means the root tree is
 unloaded: the transport does not reconnect and the UI removes the tab and
 refreshes the root list without opening the session again.
 
-WebSocket disconnects are shown by the connection recovery banner, not passed
-as assistant-ui message errors: before the first reply chunk, assistant-ui can
-otherwise retain a synthetic error reply as a phantom branch. After the old SDK
-stream settles and a fresh snapshot is applied, clear any remaining WebSocket
-error from the SDK, even if the session is idle. Other chat errors are preserved.
+WebSocket disconnects are tracked by `ChatConnectionProvider` and surfaced via a compact floating status pill above the composer (with a short grace period for transient reconnects) rather than passed as assistant-ui message errors: before the first reply chunk, assistant-ui can otherwise retain a synthetic error reply as a phantom branch. While disconnected, the UI preserves the pre-disconnect `busy` state (showing an inline syncing indicator and keeping the unfinished message's action bar hidden), keeps the composer textarea editable for drafts, and disables send/stop/edit/reload/model-switch actions until the fresh snapshot is applied. After the old SDK stream settles and a fresh snapshot is applied, clear any remaining WebSocket error from the SDK, even if the session is idle. Other chat errors are preserved.
 
 The selected model is cached per session-node transport. Successful model-change
 commands update that cache and notify model subscribers without replaying chat

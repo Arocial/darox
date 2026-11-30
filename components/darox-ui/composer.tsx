@@ -1,7 +1,20 @@
 import { useState, useRef, useEffect, useContext, type FC } from "react";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
-import { ArrowUpIcon, SquareIcon } from "lucide-react";
+import {
+  ArrowUpIcon,
+  Loader2Icon,
+  SquareIcon,
+  WifiOffIcon,
+} from "lucide-react";
 import { useAgentStatus } from "@/components/darox-ui/agent-status-context";
+import {
+  canEditDraft,
+  canMutateChat,
+} from "@/components/darox-ui/chat-connection-state";
+import {
+  ConnectionStatusPill,
+  useChatConnection,
+} from "@/components/darox-ui/connection-recovery";
 import { cn } from "@/lib/utils";
 
 import {
@@ -30,6 +43,7 @@ export const Composer: FC = () => {
   const workspace = useWorkspace();
   const aui = useAui();
   const status = useAgentStatus();
+  const { phase, revealStatus } = useChatConnection();
   const submitUserMessage = useChatSubmit();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [customHeight, setCustomHeight] = useState<number | null>(null);
@@ -40,7 +54,8 @@ export const Composer: FC = () => {
   const dragStartY = useRef(0);
   const dragStartHeight = useRef(0);
 
-  const isDisabled = status === "closed";
+  const canDraft = canEditDraft({ phase, agentStatus: status });
+  const canSubmit = canMutateChat({ phase, agentStatus: status });
   const backendId = useBackendStore((state) => state.activeBackendId);
   const sessionPath = useContext(SessionPathContext);
 
@@ -135,6 +150,10 @@ export const Composer: FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault(); // Prevent default send
+    if (!canSubmit) {
+      revealStatus();
+      return;
+    }
 
     const state = aui.composer().getState();
     const text = state.text;
@@ -236,6 +255,7 @@ export const Composer: FC = () => {
       className="aui-composer-root relative flex w-full flex-col"
       onSubmit={handleSubmit}
     >
+      <ConnectionStatusPill />
       <ComposerPrimitive.AttachmentDropzone
         ref={dropzoneRef}
         className="aui-composer-attachment-dropzone relative flex w-full flex-col rounded-2xl border border-input bg-background px-1 pt-2 outline-none transition-shadow has-[textarea:focus-visible]:border-ring has-[textarea:focus-visible]:ring-2 has-[textarea:focus-visible]:ring-ring/20 data-[dragging=true]:border-ring data-[dragging=true]:border-dashed data-[dragging=true]:bg-accent/50"
@@ -258,31 +278,69 @@ export const Composer: FC = () => {
         </div>
         <ComposerAttachments />
         <ComposerWithCommandMenu
-          disabled={isDisabled}
+          disabled={!canDraft}
+          canSubmit={canSubmit}
+          onSubmitBlocked={revealStatus}
           customHeight={customHeight}
         />
-        <ComposerAction
-          disabled={status === "closed"}
-          submitting={isSubmitting}
-        />
+        <ComposerAction canSubmit={canSubmit} submitting={isSubmitting} />
       </ComposerPrimitive.AttachmentDropzone>
     </ComposerPrimitive.Root>
   );
 };
 
-const ComposerAction: FC<{ disabled?: boolean; submitting?: boolean }> = ({
-  disabled,
+const ComposerAction: FC<{ canSubmit: boolean; submitting?: boolean }> = ({
+  canSubmit,
   submitting,
 }) => {
   const isEmpty = useAuiState((s) => s.composer.isEmpty);
   const isRunning = useAuiState((s) => s.thread.isRunning);
-  const isDisabled = disabled || submitting || isEmpty;
-  const showCancel = isRunning && isEmpty && !disabled;
+  const { phase, isConnected, lastKnownBusy, preservedBusy } =
+    useChatConnection();
+  const effectiveRunning = isRunning || (isConnected && lastKnownBusy);
+  const showCancel = canSubmit && effectiveRunning && isEmpty;
+  const isSendDisabled = !canSubmit || submitting || isEmpty;
+
+  const disconnectedTooltip =
+    phase === "offline"
+      ? preservedBusy
+        ? "Offline — response paused"
+        : "Offline — waiting for network"
+      : phase === "replaced"
+        ? preservedBusy
+          ? "Response in progress on another device"
+          : "Open on another device"
+        : phase === "unloaded"
+          ? "Session unloaded"
+          : preservedBusy
+            ? "Reconnecting to running turn…"
+            : "Reconnecting…";
 
   return (
     <div className="aui-composer-action-wrapper relative mx-2 mb-2 flex items-center justify-between">
       <ComposerAddAttachment />
-      {!showCancel ? (
+      {!isConnected ? (
+        <TooltipIconButton
+          tooltip={disconnectedTooltip}
+          side="bottom"
+          type="button"
+          variant="default"
+          size="icon"
+          className="aui-composer-send size-8 rounded-full"
+          aria-label={disconnectedTooltip}
+          disabled
+        >
+          {phase === "reconnecting" ? (
+            <Loader2Icon className="size-4 animate-spin" />
+          ) : phase === "offline" ? (
+            <WifiOffIcon className="size-4" />
+          ) : preservedBusy && isEmpty ? (
+            <SquareIcon className="aui-composer-cancel-icon size-3 fill-current" />
+          ) : (
+            <ArrowUpIcon className="aui-composer-send-icon size-4" />
+          )}
+        </TooltipIconButton>
+      ) : !showCancel ? (
         <TooltipIconButton
           tooltip="Send message"
           side="bottom"
@@ -291,7 +349,7 @@ const ComposerAction: FC<{ disabled?: boolean; submitting?: boolean }> = ({
           size="icon"
           className="aui-composer-send size-8 rounded-full"
           aria-label="Send message"
-          disabled={isDisabled}
+          disabled={isSendDisabled}
         >
           <ArrowUpIcon className="aui-composer-send-icon size-4" />
         </TooltipIconButton>

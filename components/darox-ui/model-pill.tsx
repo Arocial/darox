@@ -24,6 +24,7 @@ export const ModelPill: FC<{
   );
 
   const [model, setModel] = useState<string | null>(null);
+  const [connected, setConnected] = useState(true);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<SuggestionItem[]>([]);
@@ -39,9 +40,19 @@ export const ModelPill: FC<{
   // Restore the shared model cache on remount, including confirmed changes.
   useEffect(() => {
     const transport = acquireTransport(wsUrl, transportIdentity);
+    setConnected(transport.connected);
     const unsubscribe = transport.onModel(setModel);
+    const offDisconnect = transport.onDisconnect(() => {
+      setConnected(false);
+      setOpen(false);
+    });
+    const offState = transport.onState(() => {
+      setConnected(transport.connected);
+    });
     return () => {
       unsubscribe();
+      offDisconnect();
+      offState();
       releaseTransport(wsUrl, transportIdentity);
     };
   }, [wsUrl, transportIdentity]);
@@ -124,9 +135,14 @@ export const ModelPill: FC<{
     <div ref={wrapperRef} className="relative inline-block">
       <button
         type="button"
+        disabled={!connected}
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1 rounded-full border border-input bg-background px-2.5 py-0.5 text-foreground/80 text-xs transition-colors hover:bg-muted/60 hover:text-foreground"
-        title={error ?? `Current model: ${label}`}
+        className="inline-flex items-center gap-1 rounded-full border border-input bg-background px-2.5 py-0.5 text-foreground/80 text-xs transition-colors hover:bg-muted/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-background disabled:hover:text-foreground/80"
+        title={
+          !connected
+            ? "Model switching unavailable while disconnected"
+            : (error ?? `Current model: ${label}`)
+        }
       >
         <span className="max-w-[14rem] truncate">{label}</span>
         <ChevronDownIcon className="size-3 shrink-0 opacity-60" />

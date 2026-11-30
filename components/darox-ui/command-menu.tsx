@@ -177,8 +177,10 @@ const SuggestionItemRenderer: FC<{
 
 export const ComposerWithCommandMenu: FC<{
   disabled?: boolean;
+  canSubmit?: boolean;
+  onSubmitBlocked?: () => void;
   customHeight?: number | null;
-}> = ({ disabled, customHeight }) => {
+}> = ({ disabled, canSubmit = true, onSubmitBlocked, customHeight }) => {
   const sessionPath = useContext(SessionPathContext);
   const workspace = useWorkspace();
   const apiBase = useBackendStore((s) => s.apiBase);
@@ -208,7 +210,7 @@ export const ComposerWithCommandMenu: FC<{
 
   const { command, suggestions, loading } = useSuggestions(
     text,
-    open,
+    open && canSubmit,
     sessionPath,
     apiBase,
   );
@@ -343,7 +345,7 @@ export const ComposerWithCommandMenu: FC<{
         autoFocus
         unstable_focusOnScrollToBottom={false}
         aria-label="Message input"
-        submitMode={showMenu ? "none" : "enter"}
+        submitMode={showMenu || !canSubmit ? "none" : "enter"}
         unstable_insertNewlineOnTouchEnter
         onFocus={() => {
           setIsFocused(true);
@@ -369,7 +371,14 @@ export const ComposerWithCommandMenu: FC<{
             !e.nativeEvent.isComposing &&
             !window.matchMedia(TOUCH_PRIMARY_QUERY).matches
           ) {
-            if (showMenu) {
+            if (!canSubmit) {
+              if (!showMenu || selectedValue === UNSELECTED_VALUE) {
+                e.preventDefault();
+                e.stopPropagation();
+                onSubmitBlocked?.();
+                return;
+              }
+            } else if (showMenu) {
               if (selectedValue === UNSELECTED_VALUE) {
                 e.preventDefault();
                 e.stopPropagation();
