@@ -15,6 +15,7 @@ import { Thread } from "@/components/assistant-ui/thread";
 import { ChatConnectionProvider } from "@/components/darox-ui/connection-recovery";
 import {
   useAgentTabs,
+  agentDisplayName,
   sessionToAgentTab,
   type AgentTab,
   type SessionView,
@@ -173,6 +174,7 @@ function AgentChat({
   agentId,
   sessionPath,
   agentName,
+  agentTitle,
   status,
   workspace,
   initialState,
@@ -182,6 +184,7 @@ function AgentChat({
   agentId: string;
   sessionPath: string;
   agentName: string;
+  agentTitle: string | null;
   status: string;
   workspace: string | null;
   initialState: SessionState | null;
@@ -354,11 +357,17 @@ function AgentChat({
       if (!turnEnded || (isActive && document.hasFocus())) return;
 
       setCompletionUnread(agentId, agentName, true);
-      void notifyTurnCompletion(agentName, workspace, sessionPath, apiBase);
+      void notifyTurnCompletion(
+        agentTitle || agentName,
+        workspace,
+        sessionPath,
+        apiBase,
+      );
     },
     [
       agentId,
       agentName,
+      agentTitle,
       apiBase,
       isActive,
       sessionPath,
@@ -611,6 +620,7 @@ type AgentChatLoaderProps = {
   agentId: string;
   sessionPath: string;
   agentName: string;
+  agentTitle: string | null;
   status: string;
   workspace: string | null;
   isActive: boolean;
@@ -769,6 +779,7 @@ export function AgentTabPanel({
                 agentId={agentId}
                 sessionPath={agent.path.join("/")}
                 agentName={agent.name}
+                agentTitle={agent.title}
                 status={agent.status}
                 workspace={agent.workspace}
                 isActive={isRootActive && activeAgent.id === agent.id}
@@ -794,7 +805,7 @@ export function AgentTabPanel({
           >
             {agents.map((agent) => (
               <option key={agent.id} value={agent.id}>
-                {agent.name}
+                {agentDisplayName(agent)}
                 {agent.id === agentTab.id ? " (main)" : ""}
               </option>
             ))}
@@ -809,27 +820,44 @@ export function AgentTabPanel({
           <div className="mb-2 rounded-t-md border-border border-b bg-muted/60 px-3 py-1.5 font-semibold text-foreground/80 text-xs uppercase tracking-wider">
             Agents
           </div>
-          {agents.map((agent) => (
-            <button
-              key={agent.id}
-              onClick={() => handleSelect(agent.id)}
-              className={`mx-1 flex items-center gap-2 rounded-sm px-3 py-1.5 text-left text-sm transition-colors ${
-                activeAgent.id === agent.id
-                  ? "bg-accent font-semibold text-foreground"
-                  : "text-foreground/70 hover:bg-muted/60 hover:text-foreground"
-              }`}
-              title={
-                agent.id === agentTab.id ? `${agent.name} (main)` : agent.name
-              }
-            >
-              <span className="flex-1 truncate">{agent.name}</span>
-              {agent.id === agentTab.id && (
-                <span className="shrink-0 text-[10px] text-muted-foreground">
-                  main
-                </span>
-              )}
-            </button>
-          ))}
+          {agents.map((agent) => {
+            const label = agentDisplayName(agent);
+            const isMain = agent.id === agentTab.id;
+            const showAgentType = Boolean(
+              agent.title && agent.title !== agent.name,
+            );
+            const tooltip = isMain
+              ? `${label} (main)`
+              : showAgentType
+                ? `${agent.title} (${agent.name})`
+                : label;
+            return (
+              <button
+                key={agent.id}
+                onClick={() => handleSelect(agent.id)}
+                className={`mx-1 flex items-center gap-2 rounded-sm px-3 py-1.5 text-left text-sm transition-colors ${
+                  activeAgent.id === agent.id
+                    ? "bg-accent font-semibold text-foreground"
+                    : "text-foreground/70 hover:bg-muted/60 hover:text-foreground"
+                }`}
+                title={tooltip}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate">{label}</div>
+                  {showAgentType && (
+                    <div className="truncate font-normal text-[11px] text-muted-foreground">
+                      {agent.name}
+                    </div>
+                  )}
+                </div>
+                {isMain && (
+                  <span className="shrink-0 text-[10px] text-muted-foreground">
+                    main
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </nav>
       )}
     </div>

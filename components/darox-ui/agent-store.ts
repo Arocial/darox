@@ -9,6 +9,7 @@ export type AgentTab = {
   id: string;
   path: string[];
   name: string;
+  title: string | null;
   status: string;
   workspace: string | null;
   subagents: AgentTab[];
@@ -24,17 +25,23 @@ export type SessionSummary = {
   updated_at: string;
   metadata: Record<string, unknown>;
   active: boolean;
-  task_name: string | null;
-  target: string | null;
+  title: string | null;
 };
 
 export type SessionView = SessionSummary & { children: SessionView[] };
+
+export function agentDisplayName(
+  agent: Pick<AgentTab, "name" | "title">,
+): string {
+  return agent.title || agent.name;
+}
 
 export function summaryToAgentTab(session: SessionSummary): AgentTab {
   return {
     id: session.id,
     path: session.path,
     name: session.agent_name,
+    title: session.title ?? null,
     status: session.active ? "active" : "idle",
     workspace: normalizeWorkspace(session.workspace),
     subagents: [],

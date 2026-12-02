@@ -17,9 +17,11 @@ registerHooks({
 const { useBackendStore: backend } = await import(
   "../components/darox-ui/backend-store.ts"
 );
-const { useAgentTabs: agents, sessionToAgentTab } = await import(
-  "../components/darox-ui/agent-store.ts"
-);
+const {
+  useAgentTabs: agents,
+  agentDisplayName,
+  sessionToAgentTab,
+} = await import("../components/darox-ui/agent-store.ts");
 const { workspaceDisplayName, workspaceHistoryKey } = await import(
   "../lib/workspace.ts"
 );
@@ -33,8 +35,7 @@ const session = (id, active = true) => ({
   updated_at: "2026-10-12T03:00:00Z",
   metadata: {},
   active,
-  task_name: null,
-  target: null,
+  title: null,
 });
 const sessionsUrl = (profile = "coder") =>
   `http://manager:3145/api/profiles/${profile}/proxy/api/sessions`;
@@ -362,12 +363,18 @@ test("creating and mapping unbound sessions preserves null workspace across tree
         ...session("isolated"),
         path: ["bound", "isolated"],
         workspace: null,
+        title: "daily @ 2026-04-20 09:00",
         children: [],
       },
     ],
   });
   assert.equal(boundRootWithIsolatedChild.workspace, "/work/bound");
   assert.equal(boundRootWithIsolatedChild.subagents[0].workspace, null);
+  assert.equal(agentDisplayName(boundRootWithIsolatedChild), "bound");
+  assert.equal(
+    agentDisplayName(boundRootWithIsolatedChild.subagents[0]),
+    "daily @ 2026-04-20 09:00",
+  );
 
   assert.equal(workspaceDisplayName(null), "Auto Workspace");
   assert.equal(workspaceDisplayName(""), "Auto Workspace");
