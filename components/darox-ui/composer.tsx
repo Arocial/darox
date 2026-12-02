@@ -156,6 +156,8 @@ export const Composer: FC = () => {
     }
 
     const state = aui.composer().getState();
+    if (state.isEmpty || isSubmitting) return;
+
     const text = state.text;
     const rawAttachments = state.attachments;
 
@@ -280,6 +282,7 @@ export const Composer: FC = () => {
         <ComposerWithCommandMenu
           disabled={!canDraft}
           canSubmit={canSubmit}
+          submitting={isSubmitting}
           onSubmitBlocked={revealStatus}
           customHeight={customHeight}
         />

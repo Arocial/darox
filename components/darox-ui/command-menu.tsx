@@ -178,13 +178,22 @@ const SuggestionItemRenderer: FC<{
 export const ComposerWithCommandMenu: FC<{
   disabled?: boolean;
   canSubmit?: boolean;
+  submitting?: boolean;
   onSubmitBlocked?: () => void;
   customHeight?: number | null;
-}> = ({ disabled, canSubmit = true, onSubmitBlocked, customHeight }) => {
+}> = ({
+  disabled,
+  canSubmit = true,
+  submitting,
+  onSubmitBlocked,
+  customHeight,
+}) => {
   const sessionPath = useContext(SessionPathContext);
   const workspace = useWorkspace();
   const apiBase = useBackendStore((s) => s.apiBase);
   const text = useAuiState((s) => s.composer.text);
+  const isEmpty = useAuiState((s) => s.composer.isEmpty);
+  const isSendDisabled = !canSubmit || isEmpty || submitting;
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const aui = useAui();
 
@@ -345,7 +354,7 @@ export const ComposerWithCommandMenu: FC<{
         autoFocus
         unstable_focusOnScrollToBottom={false}
         aria-label="Message input"
-        submitMode={showMenu || !canSubmit ? "none" : "enter"}
+        submitMode={showMenu || isSendDisabled ? "none" : "enter"}
         unstable_insertNewlineOnTouchEnter
         onFocus={() => {
           setIsFocused(true);
@@ -371,11 +380,11 @@ export const ComposerWithCommandMenu: FC<{
             !e.nativeEvent.isComposing &&
             !window.matchMedia(TOUCH_PRIMARY_QUERY).matches
           ) {
-            if (!canSubmit) {
+            if (isSendDisabled) {
               if (!showMenu || selectedValue === UNSELECTED_VALUE) {
                 e.preventDefault();
                 e.stopPropagation();
-                onSubmitBlocked?.();
+                if (!canSubmit) onSubmitBlocked?.();
                 return;
               }
             } else if (showMenu) {
