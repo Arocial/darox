@@ -47,7 +47,10 @@ export function AgentNavigation() {
         >
           <DialogTitle className="px-4">Sessions and settings</DialogTitle>
           <div className="flex min-h-0 flex-1 overflow-hidden [&>div]:w-full">
-            <AgentTabBar onEnterSession={closeSessions} />
+            <AgentTabBar
+              onEnterSession={closeSessions}
+              onProfileSelected={closeSessions}
+            />
           </div>
         </DialogContent>
       </Dialog>

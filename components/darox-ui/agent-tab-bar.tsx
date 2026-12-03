@@ -309,8 +309,10 @@ const SessionItem = ({
 
 export const AgentTabBar = ({
   onEnterSession,
+  onProfileSelected,
 }: {
   onEnterSession?: () => void;
+  onProfileSelected?: () => void;
 }) => {
   const {
     tabs,
@@ -571,7 +573,7 @@ export const AgentTabBar = ({
           )}
         </div>
       </div>
-      <SidebarSettings />
+      <SidebarSettings onProfileSelected={onProfileSelected} />
     </div>
   );
 };

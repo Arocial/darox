@@ -46,7 +46,11 @@ const modes: {
 const actionClass =
   "rounded p-1.5 text-muted-foreground hover:bg-background/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40";
 
-export function SidebarSettings() {
+export function SidebarSettings({
+  onProfileSelected,
+}: {
+  onProfileSelected?: () => void;
+}) {
   const backend = useBackendStore();
   const { preference, resolvedMode, setPreference } = useStreamModeStore();
   const [open, setOpen] = useState(false);
@@ -252,12 +256,14 @@ export function SidebarSettings() {
                                 aria-current={active ? "true" : undefined}
                                 disabled={busy || unavailable}
                                 onClick={() =>
-                                  void run(() =>
-                                    backend.selectProfile(
+                                  void run(async () => {
+                                    await backend.selectProfile(
                                       manager.id,
                                       profile.id,
-                                    ),
-                                  )
+                                    );
+                                    setOpen(false);
+                                    onProfileSelected?.();
+                                  })
                                 }
                                 className="min-w-0 flex-1 rounded px-2 py-2 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                               >
