@@ -22,6 +22,7 @@ import {
   type ChatConnectionPhase,
   RECONNECT_PILL_GRACE_MS,
   deriveConnectionPhase,
+  getConnectionPillView,
   isPreservedBusy,
   shouldShowConnectionPill,
 } from "@/components/darox-ui/chat-connection-state";
@@ -276,19 +277,8 @@ export function ConnectionStatusPill() {
 
   if (!showPill) return null;
 
-  const isActionable = phase !== "unloaded" && phase !== "offline";
-  const label =
-    phase === "unloaded"
-      ? "Session unloaded"
-      : phase === "replaced"
-        ? "Open on another device"
-        : phase === "offline"
-          ? preservedBusy
-            ? "Offline · response paused"
-            : "Offline · waiting for network"
-          : preservedBusy
-            ? "Reconnecting · syncing response…"
-            : "Reconnecting…";
+  const view = getConnectionPillView({ phase, preservedBusy, retrying });
+  if (!view) return null;
 
   return (
     <div className="mb-2 flex justify-center">
@@ -297,46 +287,45 @@ export function ConnectionStatusPill() {
         aria-live="polite"
         data-slot="darox-connection-pill"
         data-phase={phase}
+        data-retrying={retrying ? "true" : "false"}
         className={cn(
           "fade-in slide-in-from-bottom-1 inline-flex animate-in items-center gap-2 rounded-full border bg-popover/95 px-3 py-1 text-foreground/90 text-xs shadow-sm backdrop-blur-md duration-150",
-          phase === "replaced"
-            ? "border-amber-500/40"
-            : phase === "offline"
-              ? "border-amber-500/35"
-              : "border-border/80",
+          view.tone === "warning"
+            ? phase === "replaced"
+              ? "border-amber-500/40"
+              : "border-amber-500/35"
+            : "border-border/80",
         )}
       >
-        {phase === "reconnecting" && (
+        {view.icon === "reconnecting" && (
           <Loader2Icon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
         )}
-        {phase === "offline" && (
+        {view.icon === "disconnected" && (
+          <UnplugIcon className="size-3.5 shrink-0 text-amber-500" />
+        )}
+        {view.icon === "offline" && (
           <WifiOffIcon className="size-3.5 shrink-0 text-amber-500" />
         )}
-        {phase === "replaced" && (
+        {view.icon === "replaced" && (
           <MonitorSmartphoneIcon className="size-3.5 shrink-0 text-amber-500" />
         )}
-        {phase === "unloaded" && (
+        {view.icon === "unloaded" && (
           <UnplugIcon className="size-3.5 shrink-0 text-muted-foreground" />
         )}
-        <span className="truncate">{label}</span>
-        {isActionable && (
+        <span className="truncate">{view.label}</span>
+        {view.action && (
           <button
             type="button"
             onClick={retry}
-            disabled={retrying && phase !== "replaced"}
             className={cn(
-              "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 font-medium text-xs transition-colors disabled:opacity-50",
-              phase === "replaced"
+              "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 font-medium text-xs transition-colors",
+              view.action === "use-here"
                 ? "bg-primary text-primary-foreground hover:bg-primary/90"
                 : "text-foreground/80 hover:bg-accent hover:text-foreground",
             )}
           >
-            {phase !== "replaced" && (
-              <RefreshCwIcon
-                className={cn("size-3", retrying && "animate-spin")}
-              />
-            )}
-            <span>{phase === "replaced" ? "Use here" : "Retry"}</span>
+            {view.action === "retry" && <RefreshCwIcon className="size-3" />}
+            <span>{view.action === "use-here" ? "Use here" : "Retry"}</span>
           </button>
         )}
       </div>
@@ -345,7 +334,7 @@ export function ConnectionStatusPill() {
 }
 
 export function PreservedBusyIndicator() {
-  const { phase, preservedBusy } = useChatConnection();
+  const { phase, preservedBusy, retrying } = useChatConnection();
 
   if (!preservedBusy) return null;
 
@@ -354,7 +343,9 @@ export function PreservedBusyIndicator() {
       ? "Response in progress — paused while offline"
       : phase === "replaced"
         ? "Response in progress on another device"
-        : "Response in progress — reconnecting…";
+        : retrying
+          ? "Response in progress — reconnecting…"
+          : "Response in progress — waiting to reconnect";
 
   return (
     <div

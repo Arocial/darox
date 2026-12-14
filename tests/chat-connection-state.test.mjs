@@ -6,6 +6,7 @@ const {
   canEditDraft,
   canMutateChat,
   deriveConnectionPhase,
+  getConnectionPillView,
   isPreservedBusy,
   shouldShowConnectionPill,
 } = await import("../components/darox-ui/chat-connection-state.ts");
@@ -159,5 +160,114 @@ test("draft editing stays available during disconnects while chat mutations requ
   assert.equal(
     canMutateChat({ phase: "connected", agentStatus: "closed" }),
     false,
+  );
+});
+
+test("getConnectionPillView separates active reconnecting from retry-ready backoff", () => {
+  assert.equal(
+    getConnectionPillView({
+      phase: "connected",
+      preservedBusy: false,
+      retrying: false,
+    }),
+    null,
+  );
+
+  assert.deepEqual(
+    getConnectionPillView({
+      phase: "reconnecting",
+      preservedBusy: false,
+      retrying: true,
+    }),
+    {
+      icon: "reconnecting",
+      label: "Reconnecting…",
+      action: null,
+      tone: "default",
+    },
+  );
+
+  assert.deepEqual(
+    getConnectionPillView({
+      phase: "reconnecting",
+      preservedBusy: true,
+      retrying: true,
+    }),
+    {
+      icon: "reconnecting",
+      label: "Reconnecting · syncing response…",
+      action: null,
+      tone: "default",
+    },
+  );
+
+  assert.deepEqual(
+    getConnectionPillView({
+      phase: "reconnecting",
+      preservedBusy: false,
+      retrying: false,
+    }),
+    {
+      icon: "disconnected",
+      label: "Connection lost",
+      action: "retry",
+      tone: "default",
+    },
+  );
+
+  assert.deepEqual(
+    getConnectionPillView({
+      phase: "reconnecting",
+      preservedBusy: true,
+      retrying: false,
+    }),
+    {
+      icon: "disconnected",
+      label: "Connection lost · response paused",
+      action: "retry",
+      tone: "default",
+    },
+  );
+
+  assert.deepEqual(
+    getConnectionPillView({
+      phase: "replaced",
+      preservedBusy: false,
+      retrying: true,
+    }),
+    {
+      icon: "replaced",
+      label: "Open on another device",
+      action: "use-here",
+      tone: "warning",
+    },
+  );
+
+  assert.deepEqual(
+    getConnectionPillView({
+      phase: "offline",
+      preservedBusy: true,
+      retrying: false,
+    }),
+    {
+      icon: "offline",
+      label: "Offline · response paused",
+      action: null,
+      tone: "warning",
+    },
+  );
+
+  assert.deepEqual(
+    getConnectionPillView({
+      phase: "unloaded",
+      preservedBusy: false,
+      retrying: false,
+    }),
+    {
+      icon: "unloaded",
+      label: "Session unloaded",
+      action: null,
+      tone: "default",
+    },
   );
 });

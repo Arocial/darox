@@ -5,6 +5,22 @@ export type ChatConnectionPhase =
   | "replaced"
   | "unloaded";
 
+export type ConnectionPillIcon =
+  | "reconnecting"
+  | "disconnected"
+  | "offline"
+  | "replaced"
+  | "unloaded";
+
+export type ConnectionPillAction = "retry" | "use-here" | null;
+
+export type ConnectionPillView = {
+  icon: ConnectionPillIcon;
+  label: string;
+  action: ConnectionPillAction;
+  tone: "default" | "warning";
+};
+
 export const RECONNECT_PILL_GRACE_MS = 500;
 
 export function deriveConnectionPhase({
@@ -67,4 +83,60 @@ export function canEditDraft({
   agentStatus: string;
 }): boolean {
   return agentStatus !== "closed" && phase !== "unloaded";
+}
+
+export function getConnectionPillView({
+  phase,
+  preservedBusy,
+  retrying,
+}: {
+  phase: ChatConnectionPhase;
+  preservedBusy: boolean;
+  retrying: boolean;
+}): ConnectionPillView | null {
+  if (phase === "connected") return null;
+  if (phase === "unloaded") {
+    return {
+      icon: "unloaded",
+      label: "Session unloaded",
+      action: null,
+      tone: "default",
+    };
+  }
+  if (phase === "replaced") {
+    return {
+      icon: "replaced",
+      label: "Open on another device",
+      action: "use-here",
+      tone: "warning",
+    };
+  }
+  if (phase === "offline") {
+    return {
+      icon: "offline",
+      label: preservedBusy
+        ? "Offline · response paused"
+        : "Offline · waiting for network",
+      action: null,
+      tone: "warning",
+    };
+  }
+  if (retrying) {
+    return {
+      icon: "reconnecting",
+      label: preservedBusy
+        ? "Reconnecting · syncing response…"
+        : "Reconnecting…",
+      action: null,
+      tone: "default",
+    };
+  }
+  return {
+    icon: "disconnected",
+    label: preservedBusy
+      ? "Connection lost · response paused"
+      : "Connection lost",
+    action: "retry",
+    tone: "default",
+  };
 }

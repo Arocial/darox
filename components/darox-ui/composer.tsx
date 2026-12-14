@@ -298,7 +298,7 @@ const ComposerAction: FC<{ canSubmit: boolean; submitting?: boolean }> = ({
 }) => {
   const isEmpty = useAuiState((s) => s.composer.isEmpty);
   const isRunning = useAuiState((s) => s.thread.isRunning);
-  const { phase, isConnected, lastKnownBusy, preservedBusy } =
+  const { phase, isConnected, lastKnownBusy, preservedBusy, retrying } =
     useChatConnection();
   const effectiveRunning = isRunning || (isConnected && lastKnownBusy);
   const showCancel = canSubmit && effectiveRunning && isEmpty;
@@ -315,9 +315,13 @@ const ComposerAction: FC<{ canSubmit: boolean; submitting?: boolean }> = ({
           : "Open on another device"
         : phase === "unloaded"
           ? "Session unloaded"
-          : preservedBusy
-            ? "Reconnecting to running turn…"
-            : "Reconnecting…";
+          : retrying
+            ? preservedBusy
+              ? "Reconnecting to running turn…"
+              : "Reconnecting…"
+            : preservedBusy
+              ? "Connection lost — response paused"
+              : "Connection lost — waiting to reconnect";
 
   return (
     <div className="aui-composer-action-wrapper relative mx-2 mb-2 flex items-center justify-between">
@@ -333,7 +337,7 @@ const ComposerAction: FC<{ canSubmit: boolean; submitting?: boolean }> = ({
           aria-label={disconnectedTooltip}
           disabled
         >
-          {phase === "reconnecting" ? (
+          {phase === "reconnecting" && retrying ? (
             <Loader2Icon className="size-4 animate-spin" />
           ) : phase === "offline" ? (
             <WifiOffIcon className="size-4" />
